@@ -5,8 +5,8 @@
 
 #include <cstdio>
 
-// One colour: red, green, blue, each from 0 (none) to 255 (full).
-struct Color { unsigned char r, g, b; };
+// Dev uses production's Color, so the two never clash in one program.
+#include "../production/generic/color.h"   // Color: red, green, blue, each 0 to 255
 
 // Save W x H colours as a .ppm picture (row 0 is the top row).
 // Returns false if the file could not be opened.

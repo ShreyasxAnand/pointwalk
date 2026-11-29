@@ -33,8 +33,10 @@ the picture, then use W A S D, Q E and the arrow keys. How a key press changes
 the camera is `applyMove` in `src/move.h`.
 
 Compile with `tools/nvcc.sh <file.cu> -o <program>`; it holds every flag:
-`-O2 -arch=sm_75 -fmad=false -Xcompiler -ffp-contract=off`. Those stop the GPU
-and the CPU side from fusing multiply-add, which keeps CPU and GPU results
+`-O2 -gencode arch=compute_75,code=sm_75 -gencode arch=compute_89,code=sm_89
+-fmad=false -Xcompiler -ffp-contract=off`. The two `-gencode` build machine
+code for a Tesla T4 (sm_75) and an NVIDIA L40S (sm_89). The last two stop the
+GPU and the CPU side from fusing multiply-add, which keeps CPU and GPU results
 identical bit for bit.
 
 ## Branches
