@@ -7,6 +7,7 @@
 #include "pano.h"      // sensorToPano and panoDepthCPU
 #include "point.h"     // Point
 #include "scenefile.h" // readScene: loads the dots project.cu saved
+#include "../production/generic/kernels.cuh"   // panoDepthKernel
 
 // Step 4, second half: the 360 depth picture on the GPU, checked against the
 // CPU version in pano.h.
@@ -23,42 +24,9 @@ const int PH = 512;    // picture height in boxes: straight up to straight down
 const float sensorX = 0.0f, sensorY = 0.0f, sensorZ = 15.0f;
 const float sensorYaw = 0.0f, sensorPitch = 0.0f;
 
-// Copied unchanged from project.cu.
-__device__ void atomicMinFloat(float*address, float val) {
-    atomicMin((int*)address, __float_as_int(val));
-}
-
-// panoDepthKernel: the GPU version of panoDepthCPU. One thread = one dot.
-//
-// Same five jobs as the CPU version (see pano.h), with two differences you
-// already know from depthKernel:
-//   - no loop over the dots: each thread works out which dot is its own
-//   - "keep the smaller distance" must be atomicMinFloat, because many
-//     threads can land in the same box at the same time
-//
-// It must make the same decisions as your CPU version for the three special
-// cases, or the two pictures will not match:
-//   u = W   -> column 0
-//   v = H   -> row H - 1
-//   nearer than panoMinDistance (the named number in pano.h) -> skip the dot.
-//   A kernel skips with "return" where the CPU loop uses "continue".
-__global__ void panoDepthKernel(const Point* pts, int N, Camera cam,
-                                int W, int H, float* depth) {
-  int idx = blockIdx.x * blockDim.x + threadIdx.x;
-  if (idx >= N) return;
-  Point pt = pts[idx];
-  float x, y, z;
-  float u, v, distance;
-  worldToSensor(pt.x, pt.y, pt.z, cam, x, y, z);
-  sensorToPano(x, y, z, W, H, u, v, distance);
-  if (distance < panoMinDistance) return;   // too close to be real: skip
-  int col = static_cast<int>(u);
-  int row = static_cast<int>(v);
-  if (col == W) col = 0;
-  if (row == H) row = H - 1;
-  int index = row * W + col;
-  atomicMinFloat(&depth[index], distance);
-}
+// panoDepthKernel and atomicMinFloat live in production/generic/kernels.cuh
+// (moved there in step 8). The kernel takes a Transform (world -> sensor)
+// instead of a Camera; main fills one from cam.R and cam.t.
 
 int main() {
   // ---- Load the dots ----
@@ -74,6 +42,11 @@ int main() {
   // ---- The sensor: only R and t matter here, the lens numbers are unused ----
   Camera cam = {{{1,0,0},{0,1,0},{0,0,1}}, {0,0,0}, 0, 0, 0, 0, PW, PH};
   setPose(cam, sensorX, sensorY, sensorZ, sensorYaw, sensorPitch);
+  Transform worldToSensorTransform;   // the same R and t, in the kernel's type
+  for (int i = 0; i < 3; i++) {
+    for (int j = 0; j < 3; j++) worldToSensorTransform.R[i][j] = cam.R[i][j];
+    worldToSensorTransform.t[i] = cam.t[i];
+  }
 
   const int numBoxes = PW * PH;
 
@@ -96,7 +69,7 @@ int main() {
 
   int threads = 256;
   int blocks = (N + threads - 1) / threads;            // enough blocks to cover all N dots
-  panoDepthKernel<<<blocks, threads>>>(d_pts, N, cam, PW, PH, d_depth);
+  panoDepthKernel<<<blocks, threads>>>(d_pts, N, worldToSensorTransform, PW, PH, d_depth);
   cudaDeviceSynchronize();
   printf("kernel status: %s\n", cudaGetErrorString(cudaGetLastError()));
 
@@ -116,7 +89,7 @@ int main() {
   for (int run = 0; run < timedRuns; run++) {
     cudaMemcpy(d_depth, farDepth.data(), numBoxes * sizeof(float), cudaMemcpyHostToDevice);
     cudaEventRecord(before);
-    panoDepthKernel<<<blocks, threads>>>(d_pts, N, cam, PW, PH, d_depth);
+    panoDepthKernel<<<blocks, threads>>>(d_pts, N, worldToSensorTransform, PW, PH, d_depth);
     cudaEventRecord(after);
     cudaEventSynchronize(after);                        // wait until the kernel has finished
     float ms = 0.0f;

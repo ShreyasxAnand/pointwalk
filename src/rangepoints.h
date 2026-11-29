@@ -4,6 +4,7 @@
 #include <cmath>   // sinf, cosf
 #include <vector>
 #include "point.h"   // Point
+#include "../production/generic/geometry.h"   // rangeMinReturn, sphericalToSensor
 
 // Step 7: a range image -> dots. The reverse of the 360 picture in pano.h:
 // there a dot became a box and a distance, here a box and a distance become a
@@ -37,11 +38,9 @@
 // rows are not evenly spaced. Same conventions as sensorToPano, so a dot made
 // here and put through sensorToPano lands back on its own tilt and turn.
 
-// A box holds a return only when its range is greater than this. The CPU
-// version, the GPU kernel and main() must all use this name, never their own
-// number, so all three apply the identical rule. (Waymo marks an empty box
-// with -1.)
-const float rangeMinReturn = 0.0f;
+// rangeMinReturn (a box holds a return only when its range is greater) and
+// sphericalToSensor (FUNCTION A) live in production/generic/geometry.h: the
+// same code was here, moved out in step 8 so dev and production share one copy.
 
 // Where the sensor sits in the scene: a turn and a shift, like R and t in
 // Camera, but going the other way (Camera is world -> sensor).
@@ -49,28 +48,6 @@ struct SensorToScene {
   float R[3][3];   // rotation: sensor -> scene
   float t[3];      // shift:    sensor -> scene, in metres
 };
-
-// FUNCTION A. sphericalToSensor: where is the dot, seen from the sensor?
-// This is sensorToPano (pano.h) run backwards.
-//
-// INPUTS
-//   tilt       radians. 0 level, positive down.
-//   turn       radians. 0 straight ahead, positive to the right.
-//   distance   the straight-line distance to the dot, in metres
-//
-// OUTPUTS (passed by reference, so you fill in the caller's variables)
-//   x, y, z    the dot, in steps from the sensor: x right, y DOWN, z ahead
-// This is diferent from waymo input data which uses x forward, y left, z up.
-//
-// WORKED EXAMPLE (put yours here, then use it in the test)
-//   tilt 30 degrees down, turn 90 degrees right, distance 2  ->  ( ?, ?, ? )
-HD inline void sphericalToSensor(float tilt, float turn, float distance,
-                             float& x, float& y, float& z)
-{
-  z = distance * cosf(turn) * cosf(tilt);
-  x = distance * sinf(turn) * cosf(tilt);
-  y = distance * sinf(tilt);
-}
 
 // FUNCTION B. sensorToScene: the same dot, measured in the scene instead of
 // from the sensor. The reverse direction of worldToSensor (camera.h).

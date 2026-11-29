@@ -5,6 +5,7 @@
 #include <vector>
 #include "camera.h"   // Camera: only R and t are used for the 360 picture
 #include "point.h"    // Point
+#include "../production/generic/geometry.h"   // panoMinDistance, sensorToPano
 
 // Step 4: the wrap-around (360 degree) picture. Which box does a dot land in,
 // and how far away is it? Plain C++, no CUDA in here, so it can be tested on
@@ -35,38 +36,9 @@
 //
 //   The number stored in a box is the straight-line distance to the dot.
 
-// The nearest a dot may be, in metres. Anything closer is left out of the
-// picture, for two reasons:
-//   - a dot exactly on the sensor has no direction (atan2f(0, 0) is a made-up 0)
-//   - at distance 0 it would win its box and hide the real nearest dot
-// It is the same idea as the flat camera's "if (zc < 0.1f)". The CPU version
-// below and the GPU kernel in pano.cu must both use this name, never their own
-// number, so the two pictures apply the identical rule.
-const float panoMinDistance = 0.1f;
-
-// sensorToPano: where does a dot land in the wrap-around picture?
-//
-// INPUTS
-//   x, y, z    the dot, in steps from the sensor: x right, y DOWN, z ahead, in metres.
-//              (These are the sensor's own directions, the same ones xc, yc, zc
-//              have in the flat photo kernel.)
-//   W, H       the picture's size in boxes
-//
-// OUTPUTS (passed by reference, so you fill in the caller's variables)
-//   u          the column, as a decimal number (217.87 means box 217)
-//   v          the row, as a decimal number
-//   distance   the straight-line distance to the dot, in metres
-HD inline void sensorToPano(float x, float y, float z, int W, int H,
-                           float& u, float& v, float& distance)
-{
-  const float pi = 3.14159265f;
-
-  u = (atan2f(x, z) + pi) * W / (2 * pi);
-  distance = sqrtf(x * x + y * y + z * z);
-  float horizontalDistance = sqrtf(x * x + z * z);
-  float tilt = atan2f(y, horizontalDistance);   // -pi/2 straight up, 0 level, +pi/2 straight down
-  v = (tilt + pi / 2) * H / pi;
-}
+// panoMinDistance and sensorToPano live in production/generic/geometry.h
+// (moved there unchanged, step 8), so the CPU version below and the GPU
+// kernel in production/generic/kernels.cuh use the identical rule.
 
 // panoDepthCPU: draw the whole scene as a 360 depth picture, on the CPU.
 // This is the slow, obviously-right version the GPU kernel gets compared with.
