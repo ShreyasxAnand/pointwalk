@@ -15,6 +15,19 @@ void report(const char* name, bool ok) {
   if (!ok) failures++;
 }
 
+// The largest difference in R only (9 numbers).
+float rotationGap(const Transform& a, const Transform& b) {
+  float gap = 0.0f;
+  for (int i = 0; i < 3; i++)
+    for (int j = 0; j < 3; j++) gap = fmaxf(gap, fabsf(a.R[i][j] - b.R[i][j]));
+  return gap;
+}
+
+// The largest difference in t only (metres).
+float shiftGap(const Transform& a, const Transform& b) {
+  return fmaxf(fabsf(a.t[0] - b.t[0]), fmaxf(fabsf(a.t[1] - b.t[1]), fabsf(a.t[2] - b.t[2])));
+}
+
 // The largest difference between two transforms, over all 12 numbers.
 float largestGap(const Transform& a, const Transform& b) {
   float gap = 0.0f;
@@ -86,12 +99,14 @@ int main() {
   composeTransforms(inverse, T, back);
   show("compose(T, invert(T))", there);
   char name[200];
-  snprintf(name, sizeof name, "3. compose(T, invert(T)) is the identity within 1e-6 (off by %g)",
-           largestGap(there, identity));
-  report(name, largestGap(there, identity) < 1e-6f);
-  snprintf(name, sizeof name, "4. compose(invert(T), T) is the identity within 1e-6 (off by %g)",
-           largestGap(back, identity));
-  report(name, largestGap(back, identity) < 1e-6f);
+  // R within 1e-6. t within 1e-5 m: T's shift reaches 40 m, where one float
+  // step is 3.8e-6, so a shift that should cancel to 0 can be a step or two off.
+  snprintf(name, sizeof name, "3. compose(T, invert(T)) is the identity: R within 1e-6 (off by %g), t within 1e-5 m (off by %g)",
+           rotationGap(there, identity), shiftGap(there, identity));
+  report(name, rotationGap(there, identity) < 1e-6f && shiftGap(there, identity) < 1e-5f);
+  snprintf(name, sizeof name, "4. compose(invert(T), T) is the identity: R within 1e-6 (off by %g), t within 1e-5 m (off by %g)",
+           rotationGap(back, identity), shiftGap(back, identity));
+  report(name, rotationGap(back, identity) < 1e-6f && shiftGap(back, identity) < 1e-5f);
 
   // ---- compose agrees with applying the two one after the other ----
   const float x = 2.0f, y = 1.5f, z = 10.0f;
