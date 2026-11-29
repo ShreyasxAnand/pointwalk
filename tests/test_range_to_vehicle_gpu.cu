@@ -2,9 +2,9 @@
 // A good sensor and frame (2 x 3) must work; each bad size must return false
 // before the GPU is touched, print its message, and leave the output alone.
 //
-// Needs a GPU. From the repo root:
-//   nvcc -O2 -arch=sm_75 -fmad=false tests/test_range_to_vehicle_gpu.cu \
-//        -o build/test_range_to_vehicle_gpu && ./build/test_range_to_vehicle_gpu
+// Needs a GPU. From the repo root: ./tests/run_gpu.sh, or alone:
+//   tools/nvcc.sh tests/test_range_to_vehicle_gpu.cu -o build/test_range_to_vehicle_gpu
+//   ./build/test_range_to_vehicle_gpu
 
 #include <cstdio>
 #include <vector>

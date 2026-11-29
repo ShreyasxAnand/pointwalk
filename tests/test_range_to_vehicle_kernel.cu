@@ -3,9 +3,9 @@
 // be. Every box must be written: empty boxes as (0, 0, 0), the others as the
 // CPU math gives them (within 0.1 mm, the step 7 rule for sinf/cosf rounding).
 //
-// Needs a GPU. From the repo root:
-//   nvcc -O2 -arch=sm_75 -fmad=false tests/test_range_to_vehicle_kernel.cu \
-//        -o build/test_range_to_vehicle_kernel && ./build/test_range_to_vehicle_kernel
+// Needs a GPU. From the repo root: ./tests/run_gpu.sh, or alone:
+//   tools/nvcc.sh tests/test_range_to_vehicle_kernel.cu -o build/test_range_to_vehicle_kernel
+//   ./build/test_range_to_vehicle_kernel
 
 #include <cmath>
 #include <cstdio>
@@ -26,7 +26,7 @@ int main() {
   const std::vector<float> ranges = {5.0f, -1.0f, 0.0f, 2.0f, -1.0f, 3.0f};   // boxes 1, 2, 4 empty
   const std::vector<float> tiltOfRow = {0.0f, 0.1f};
   const std::vector<float> turnOfColumn = {0.0f, 0.2f, 0.4f};
-  const SensorToVehicle mount = {{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}, {0, 0, 0}};
+  const Transform mount = {{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}, {0, 0, 0}};
 
   float* d_ranges;
   float* d_tiltOfRow;
@@ -62,7 +62,7 @@ int main() {
     } else {
       float xs, ys, zs, xv, yv, zv;   // the same box on the CPU
       sphericalToSensor(tiltOfRow[row], turnOfColumn[col], ranges[box], xs, ys, zs);
-      sensorToVehicle(xs, ys, zs, mount, xv, yv, zv);
+      applyTransform(xs, ys, zs, mount, xv, yv, zv);
       const float off = fmaxf(fabsf(p[box].x - xv), fmaxf(fabsf(p[box].y - yv), fabsf(p[box].z - zv)));
       snprintf(name, sizeof name, "%d. box %d (range %g) matches the CPU within 0.1 mm (off by %g m)",
                box + 1, box, ranges[box], off);
