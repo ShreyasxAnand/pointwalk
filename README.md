@@ -32,9 +32,10 @@ Open `notebooks/viewer.ipynb` in Colab (T4) and run its cell. It compiles
 the picture, then use W A S D, Q E and the arrow keys. How a key press changes
 the camera is `applyMove` in `src/move.h`.
 
-Compile flags: `nvcc -O2 -arch=sm_75 -fmad=false`. `-fmad=false` stops the
-compiler from fusing multiply-add, which keeps CPU and GPU results identical
-bit for bit.
+Compile with `tools/nvcc.sh <file.cu> -o <program>`; it holds every flag:
+`-O2 -arch=sm_75 -fmad=false -Xcompiler -ffp-contract=off`. Those stop the GPU
+and the CPU side from fusing multiply-add, which keeps CPU and GPU results
+identical bit for bit.
 
 ## Branches
 
