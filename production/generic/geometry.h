@@ -106,4 +106,35 @@ HD inline void invertTransform(const Transform& aToB, Transform& bToA)
   bToA = out;
 }
 
+// ===== Step 9: static scene, drop dots inside moving objects' boxes =====
+// "Box" alone means a range-image box (one row, one column). The 3D box
+// around a labelled object is an ObjectBox.
+
+// One object's box at one frame. Box frame: origin at the box centre,
+// x right of the object, y down, z the object's forward (along its length).
+// The centre in the vehicle frame is invertTransform(vehicleToBox).t.
+struct ObjectBox {
+  int object;              // which object: 0 .. numObjects - 1, the same number in every frame
+  Transform vehicleToBox;  // vehicle frame -> box frame
+  float halfSize[3];       // half width (x), half height (y), half length (z), metres
+};
+
+// Each half size grows by this much (metres) before the drop: covers small
+// label errors and the edge of the object.
+const float objectBoxMargin = 0.2f;
+
+// Is a dot inside an object box grown by a margin?
+// In:  the dot (vehicle frame, metres), the box, margin (metres, added to each half size).
+// Out: true if the dot, in the box frame, is within halfSize + margin of the
+//      centre on all three axes. A dot exactly on the grown surface is inside.
+HD inline bool insideObjectBox(float x, float y, float z, const ObjectBox& box, float margin)
+{
+  float xb; float yb; float zb;
+  applyTransform(x, y, z, box.vehicleToBox, xb, yb, zb); // transform the dot to the box frame
+  if (fabsf(xb) > box.halfSize[0] + margin) return false;
+  if (fabsf(yb) > box.halfSize[1] + margin) return false;
+  if (fabsf(zb) > box.halfSize[2] + margin) return false;
+  return true;
+}
+
 #endif

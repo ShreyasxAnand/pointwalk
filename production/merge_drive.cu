@@ -1,6 +1,8 @@
 // Every converted frame of a drive's top laser -> one point cloud in the world frame.
-// Usage: merge_drive <converted folder> <output file> [held-back frame]
+// Usage: merge_drive <converted folder> <output file> [held-back frame] [--static]
 // The held-back frame, if given, is left out (for the step 8 check).
+// --static (step 9): drop the dots inside the boxes of objects that move
+// during the drive, per frame, in the vehicle frame, before vehicleToWorld.
 // Normally started by run.py --merge. Exits with 1 on any error, after printing it to stderr.
 //
 // World origin: frame 0's vehicle position (poses.bin always has every frame),
@@ -18,27 +20,35 @@
 #include "generic/pointcloud.h"         // writePointCloud
 #include "generic/geometry.h"           // rangeMinReturn, Transform
 #include "generic/range_image.h"        // SensorModel, RangeFrame
-#include "generic/launch.cuh"           // rangeToVehicleGPU, vehicleToWorldGPU, CHECK
+#include "generic/launch.cuh"           // rangeToVehicleGPU, vehicleToWorldGPU, dropInObjectBoxesGPU, CHECK
+#include "generic/moving_objects.h"     // movingObjectMinTravel
 #include "adapters/waymo_frame.h"       // loadWaymoSensor, loadWaymoFrame, loadWaymoPoses,
-                                        // waymoPositionOf, waymoFrameExists
+                                        // waymoPositionOf, waymoFrameExists,
+                                        // loadWaymoMovingObjectBoxes
 #include "adapters/waymo_adapter.h"     // waymoVehicleToWorld
 
 const int laser = 1;   // the top laser: the only one with a beam table
 
 int main(int argc, char** argv) {
-  if (argc != 3 && argc != 4) {
-    fprintf(stderr, "usage: %s <converted folder> <output file> [held-back frame]\n", argv[0]);
+  bool staticScene = false;
+  std::vector<const char*> args;   // everything but --static
+  for (int i = 1; i < argc; i++) {
+    if (std::string(argv[i]) == "--static") staticScene = true;
+    else args.push_back(argv[i]);
+  }
+  if (args.size() != 2 && args.size() != 3) {
+    fprintf(stderr, "usage: %s <converted folder> <output file> [held-back frame] [--static]\n", argv[0]);
     return 1;
   }
-  const std::string folder = argv[1];
-  const std::string outPath = argv[2];
+  const std::string folder = args[0];
+  const std::string outPath = args[1];
   int heldBack = -1;   // -1: no frame held back
-  if (argc == 4) {
+  if (args.size() == 3) {
     errno = 0;
     char* end = nullptr;
-    const long v = strtol(argv[3], &end, 10);
-    if (end == argv[3] || *end != '\0' || errno == ERANGE || v < 0 || v > INT_MAX) {
-      fprintf(stderr, "held-back frame must be a whole number, 0 or more, got \"%s\"\n", argv[3]);
+    const long v = strtol(args[2], &end, 10);
+    if (end == args[2] || *end != '\0' || errno == ERANGE || v < 0 || v > INT_MAX) {
+      fprintf(stderr, "held-back frame must be a whole number, 0 or more, got \"%s\"\n", args[2]);
       return 1;
     }
     heldBack = static_cast<int>(v);
@@ -60,11 +70,16 @@ int main(int argc, char** argv) {
   }
   double origin[3];
   waymoPositionOf(poses[0], origin);
+  std::vector<std::vector<ObjectBox>> movingBoxesOfFrame;   // --static only
+  int numMoving = 0, numObjects = 0;
+  if (staticScene && !loadWaymoMovingObjectBoxes(folder.c_str(), poses, origin, movingObjectMinTravel,
+                                                 movingBoxesOfFrame, numMoving, numObjects)) return 1;
 
   // ---- 2. Every converted frame: range image -> vehicle -> world, keep returns ----
   std::vector<Point> pts;
   std::vector<Color> colors;
   int merged = 0, missing = 0;
+  long long dropped = 0;   // --static: returns dropped inside moving objects' boxes
   RangeFrame rangeFrame;
   std::vector<Point> vehiclePoints, worldPoints;
   std::vector<Transform> vehicleToWorldOfBox;
@@ -76,6 +91,13 @@ int main(int argc, char** argv) {
     }
     if (!loadWaymoFrame(folder.c_str(), frame, laser, rangeFrame)) return 1;
     if (!rangeToVehicleGPU(sensor, rangeFrame, vehiclePoints)) return 1;
+    if (staticScene) {
+      long long before = 0, after = 0;
+      for (float r : rangeFrame.ranges) before += r > rangeMinReturn;
+      if (!dropInObjectBoxesGPU(vehiclePoints, movingBoxesOfFrame[frame], objectBoxMargin, rangeFrame.ranges)) return 1;
+      for (float r : rangeFrame.ranges) after += r > rangeMinReturn;
+      dropped += before - after;
+    }
 
     Transform vehicleToWorld;
     waymoVehicleToWorld(poses[frame], origin, vehicleToWorld);
@@ -108,6 +130,9 @@ int main(int argc, char** argv) {
   if (heldBack >= 0) printf(" (frame %d held back)", heldBack);
   if (missing > 0) printf(" (%d not converted)", missing);
   printf("\ntotal dots: %zu\n", pts.size());
+  if (staticScene)
+    printf("static: %d of %d objects move (travel > %.2f m); %lld dots dropped in their boxes (margin %.2f m)\n",
+           numMoving, numObjects, movingObjectMinTravel, dropped, objectBoxMargin);
   printf("time: %.0f ms to merge, %.0f ms with writing -> saved %s\n", mergeMs, totalMs, outPath.c_str());
   return 0;
 }

@@ -5,8 +5,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
-#include "geometry.h"        // Transform
-#include "kernels.cuh"       // rangeToVehicleKernel, vehicleToWorldKernel
+#include "geometry.h"        // Transform, ObjectBox
+#include "kernels.cuh"       // rangeToVehicleKernel, vehicleToWorldKernel, dropInObjectBoxesKernel
 #include "point.h"           // Point
 #include "range_image.h"     // SensorModel, RangeFrame
 
@@ -176,6 +176,60 @@ inline bool vehicleToWorldGPU(const std::vector<Point>& vehiclePoints, const std
   cudaFree(d_ranges);
   cudaFree(d_vehicleToWorld);
   cudaFree(d_worldPoints);
+  return true;
+}
+
+// ===== Step 9: static scene, drop dots inside moving objects' boxes =====
+
+// Drop the dots that fall inside one frame's object boxes, on the GPU.
+// In:  vehiclePoints (from rangeToVehicleGPU, one per range-image box);
+//      objectBoxes, this frame's boxes (vehicle frame); margin (metres).
+// In/Out: ranges, as long as vehiclePoints: a dot with a return inside a grown
+//      box gets rangeMinReturn; every other entry is unchanged. Length unchanged.
+// Zero object boxes: true, nothing is sent to the GPU, ranges unchanged.
+// false, with a message, if a size is wrong (checked first, even with zero
+// object boxes); ranges is then not changed.
+inline bool dropInObjectBoxesGPU(const std::vector<Point>& vehiclePoints,
+                                 const std::vector<ObjectBox>& objectBoxes, float margin,
+                                 std::vector<float>& ranges) {
+  const size_t numBoxes = vehiclePoints.size();
+  if (numBoxes == 0) {
+    fprintf(stderr, "dropInObjectBoxesGPU: no dots\n");
+    return false;
+  }
+  if (numBoxes > static_cast<size_t>(INT_MAX) || objectBoxes.size() > static_cast<size_t>(INT_MAX)) {
+    fprintf(stderr, "dropInObjectBoxesGPU: %zu dots, %zu object boxes, more than an int can count\n",
+            numBoxes, objectBoxes.size());
+    return false;
+  }
+  if (ranges.size() != numBoxes) {
+    fprintf(stderr, "dropInObjectBoxesGPU: ranges has %zu entries, vehiclePoints has %zu\n", ranges.size(), numBoxes);
+    return false;
+  }
+  if (objectBoxes.empty()) return true;   // nothing to drop: no launch
+  const size_t numObjectBoxes = objectBoxes.size();
+
+  Point* d_vehiclePoints;
+  float* d_ranges;
+  ObjectBox* d_objectBoxes;
+  CHECK(cudaMalloc(&d_vehiclePoints, numBoxes * sizeof(Point)));
+  CHECK(cudaMalloc(&d_ranges, numBoxes * sizeof(float)));
+  CHECK(cudaMalloc(&d_objectBoxes, numObjectBoxes * sizeof(ObjectBox)));
+  CHECK(cudaMemcpy(d_vehiclePoints, vehiclePoints.data(), numBoxes * sizeof(Point), cudaMemcpyHostToDevice));
+  CHECK(cudaMemcpy(d_ranges, ranges.data(), numBoxes * sizeof(float), cudaMemcpyHostToDevice));
+  CHECK(cudaMemcpy(d_objectBoxes, objectBoxes.data(), numObjectBoxes * sizeof(ObjectBox), cudaMemcpyHostToDevice));
+
+  const int threads = 256;
+  const int blocks = static_cast<int>((numBoxes + threads - 1) / threads);   // round up to cover every dot
+  dropInObjectBoxesKernel<<<blocks, threads>>>(d_vehiclePoints, d_ranges, static_cast<int>(numBoxes),
+                                               d_objectBoxes, static_cast<int>(numObjectBoxes), margin);
+  CHECK(cudaGetLastError());
+  CHECK(cudaDeviceSynchronize());
+
+  CHECK(cudaMemcpy(ranges.data(), d_ranges, numBoxes * sizeof(float), cudaMemcpyDeviceToHost));
+  cudaFree(d_vehiclePoints);
+  cudaFree(d_ranges);
+  cudaFree(d_objectBoxes);
   return true;
 }
 

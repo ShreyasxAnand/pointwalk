@@ -6,6 +6,7 @@ The dataset is a folder of table folders, one Parquet file per segment:
     <input>/lidar/<segment>.parquet
     <input>/lidar_calibration/<segment>.parquet
     <input>/lidar_pose/<segment>.parquet
+    <input>/lidar_box/<segment>.parquet
     <input>/vehicle_pose/<segment>.parquet
 
 <input> can be a local folder, gs://bucket/folder or s3://bucket/folder.
@@ -36,6 +37,19 @@ LIDAR_POSE_SHAPE = "[LiDARPoseComponent].range_image_return1.shape"     # [H, W,
 # vehicle_pose: one row per frame.
 POSE_TRANSFORM = "[VehiclePoseComponent].world_from_vehicle.transform"     # 16 doubles
 
+# lidar_box: one row per (frame, labelled object). Vehicle frame of that frame,
+# Waymo axes. Size x is the length (along heading), y the width, z the height;
+# centre z is the middle of the box. Heading: radians about +z (up), 0 = +x.
+KEY_OBJECT = "key.laser_object_id"                                  # string, same in every frame
+BOX_CENTER = ["[LiDARBoxComponent].box.center.x", "[LiDARBoxComponent].box.center.y",
+              "[LiDARBoxComponent].box.center.z"]                    # metres, doubles
+BOX_SIZE = ["[LiDARBoxComponent].box.size.x", "[LiDARBoxComponent].box.size.y",
+            "[LiDARBoxComponent].box.size.z"]                        # metres, doubles
+BOX_HEADING = "[LiDARBoxComponent].box.heading"                     # radians, double
+BOX_TYPE = "[LiDARBoxComponent].type"                               # int8: 1 vehicle, 2 pedestrian, 3 sign, 4 cyclist
+BOX_NUM_POINTS = "[LiDARBoxComponent].num_lidar_points_in_box"      # int64
+BOX_NUM_TOP_POINTS = "[LiDARBoxComponent].num_top_lidar_points_in_box"   # int64
+
 
 def open_dataset(input_path):
     """Turn the --input text into (filesystem, folder path).
@@ -60,7 +74,7 @@ def require_table(fs, root, tag, segment):
     if not fs.exists(path):
         raise SystemExit(
             f"Not found: {path}\n"
-            f"--input must be the folder that holds lidar/, lidar_calibration/, lidar_pose/ "
-            f"and vehicle_pose/, and --segment a file name in them without .parquet."
+            f"--input must be the folder that holds lidar/, lidar_calibration/, lidar_pose/, "
+            f"lidar_box/ and vehicle_pose/, and --segment a file name in them without .parquet."
         )
     return path

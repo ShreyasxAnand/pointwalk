@@ -7,11 +7,16 @@
 
 #include <cmath>      // sqrtf, fminf, fmaxf
 #include <cstdio>     // snprintf, fprintf
+#include <map>
+#include <string>
 #include <vector>
-#include "../waymo/waymofile.h"          // readWaymoRange, readWaymoCalibration, readWaymoPoses, WaymoPose
+#include "../waymo/waymofile.h"          // readWaymoRange, readWaymoCalibration, readWaymoPoses, WaymoPose,
+                                         // readWaymoBoxes, WaymoBox
 #include "../generic/range_image.h"      // SensorModel, RangeFrame
 #include "../generic/color.h"            // Color
-#include "waymo_adapter.h"               // waymoTiltOfRow, waymoTurnOfColumn, waymoSensorToVehicle
+#include "../generic/moving_objects.h"   // findMovingObjects, keepMovingBoxes
+#include "waymo_adapter.h"               // waymoTiltOfRow, waymoTurnOfColumn, waymoSensorToVehicle,
+                                         // waymoBoxToObjectBox, waymoVehicleToWorld
 
 // Grey = waymoGreyDarkest + waymoGreySpan * sqrt(intensity, clamped to 0..1).
 // The root spreads out the many weak returns (~0.1).
@@ -122,6 +127,79 @@ inline bool waymoFrameExists(const char* folder, int frame, int laser) {
   FILE* f = fopen(path, "rb");
   if (!f) return false;
   fclose(f);
+  return true;
+}
+
+// ===== Step 9: static scene, drop dots inside moving objects' boxes =====
+
+// Every labelled object box of a drive, frame by frame, as ObjectBoxes.
+// In:  the converted folder (boxes.bin), the drive's number of frames.
+// Out: boxesOfFrame: numFrames lists, boxesOfFrame[f] = frame f's boxes
+//      (vehicle frame of f); objectIds: objectIds[n] is the Waymo id of object
+//      number n, numbered in order of first appearance; labelPointCounts, if
+//      given: the same shape as boxesOfFrame, the labeller's count of top-laser
+//      points in each box (num_top_lidar_points_in_box).
+//      false, with a message, on any problem (a box's frame outside 0 .. numFrames - 1).
+inline bool loadWaymoObjectBoxes(const char* folder, int numFrames,
+                                 std::vector<std::vector<ObjectBox>>& boxesOfFrame,
+                                 std::vector<std::string>& objectIds,
+                                 std::vector<std::vector<long long>>* labelPointCounts = nullptr) {
+  char path[1024];
+  snprintf(path, sizeof path, "%s/boxes.bin", folder);
+  std::vector<WaymoBox> raw;
+  if (!readWaymoBoxes(path, raw)) return false;
+
+  std::vector<std::vector<ObjectBox>> byFrame(numFrames > 0 ? numFrames : 0);
+  std::vector<std::vector<long long>> counts(byFrame.size());
+  std::vector<std::string> ids;
+  std::map<std::string, int> numberOf;
+  for (const WaymoBox& b : raw) {
+    if (b.frame < 0 || b.frame >= numFrames) {
+      fprintf(stderr, "%s: a box of object %s is in frame %d, the drive has frames 0 to %d\n",
+              path, b.objectId.c_str(), b.frame, numFrames - 1);
+      return false;
+    }
+    auto found = numberOf.find(b.objectId);
+    if (found == numberOf.end()) {
+      found = numberOf.emplace(b.objectId, static_cast<int>(ids.size())).first;
+      ids.push_back(b.objectId);
+    }
+    ObjectBox box;
+    waymoBoxToObjectBox(b, found->second, box);
+    byFrame[b.frame].push_back(box);
+    counts[b.frame].push_back(b.numTopLidarPoints);
+  }
+  boxesOfFrame.swap(byFrame);
+  objectIds.swap(ids);
+  if (labelPointCounts) labelPointCounts->swap(counts);
+  return true;
+}
+
+// The boxes to drop for each frame: those of objects that move during the drive.
+// In:  the converted folder, every frame's raw pose, the world origin (as
+//      merge_drive picks it), minTravel (metres, findMovingObjects).
+// Out: movingBoxesOfFrame: one list per frame (vehicle frame of that frame),
+//      moving objects only; numMoving, numObjects: how many objects move, of
+//      how many. false, with a message, on any problem.
+inline bool loadWaymoMovingObjectBoxes(const char* folder, const std::vector<WaymoPose>& poses,
+                                       const double origin[3], float minTravel,
+                                       std::vector<std::vector<ObjectBox>>& movingBoxesOfFrame,
+                                       int& numMoving, int& numObjects) {
+  const int numFrames = static_cast<int>(poses.size());
+  std::vector<std::vector<ObjectBox>> boxesOfFrame;
+  std::vector<std::string> objectIds;
+  if (!loadWaymoObjectBoxes(folder, numFrames, boxesOfFrame, objectIds)) return false;
+  std::vector<Transform> vehicleToWorldOfFrame(numFrames);
+  for (int f = 0; f < numFrames; f++) waymoVehicleToWorld(poses[f], origin, vehicleToWorldOfFrame[f]);
+  std::vector<bool> moving;
+  std::vector<float> travel;
+  if (!findMovingObjects(boxesOfFrame, vehicleToWorldOfFrame, static_cast<int>(objectIds.size()),
+                         minTravel, moving, travel)) return false;
+  movingBoxesOfFrame.resize(numFrames);
+  for (int f = 0; f < numFrames; f++) keepMovingBoxes(boxesOfFrame[f], moving, movingBoxesOfFrame[f]);
+  numObjects = static_cast<int>(objectIds.size());
+  numMoving = 0;
+  for (bool m : moving) numMoving += m;
   return true;
 }
 

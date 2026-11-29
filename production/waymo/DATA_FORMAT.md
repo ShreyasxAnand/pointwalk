@@ -207,13 +207,30 @@ all-zero boxes are exactly the boxes whose range is -1 (19804, 19187, 21203).
 **Float32 positions [data]:** x, y, z are stored as float32, so near 15,000 m
 they only step in about 1 mm. That is the data's own precision.
 
+### Table `lidar_box`: one row per (frame, labelled object)
+
+18633 rows for 199 frames and 115 object ids in the checked segment; 1.0 MB
+**[data]**, printed 2026-11-28. The box is in the vehicle frame of its frame,
+Waymo axes.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `key.laser_object_id` | string | the object's id, the same in every frame (22 letters here) |
+| `[LiDARBoxComponent].box.center.x/y/z` | double | the box's middle, metres. A car: centre z 0.99, height 1.98, so z is the middle, not the floor **[data]** |
+| `[LiDARBoxComponent].box.size.x/y/z` | double | x: length along the heading, y: width, z: height, metres. A car at heading ~0: 5.19 x 2.08 x 1.98 **[data]** |
+| `[LiDARBoxComponent].box.heading` | double | radians about +z (up), 0 = +x, positive turns left **[memory]**; -3.1415 to 3.1415 **[data]** |
+| `[LiDARBoxComponent].type` | int8 | 1 vehicle, 2 pedestrian, 3 sign, 4 cyclist **[memory]**; rows: 7253, 6640, 4587, 153 **[data]** |
+| `[LiDARBoxComponent].num_lidar_points_in_box` | int64 | Waymo's count of lidar points in the box |
+| `[LiDARBoxComponent].num_top_lidar_points_in_box` | int64 | the same, top laser only. 0 in 1683 rows, largest 11128. NOT always <= the column above **[data]** |
+| `[LiDARBoxComponent].speed.x/y/z`, `acceleration.x/y/z` | double | not converted |
+| `[LiDARBoxComponent].difficulty_level.detection/tracking` | int8 | not converted |
+
 ### Tables for later (not converted yet)
 
 Columns were printed from the real files; the contents were not read.
 
 | Table | What it is | Checked |
 | --- | --- | --- |
-| `lidar_box` | labelled 3D boxes around objects: centre, size, heading, type, speed. 18633 rows. For removing moving objects. | **[data]** |
 | `camera_image` | JPEG bytes per (frame, camera), with the camera's pose and shutter timing. 5 cameras, 343 MB. | **[data]** |
 | `camera_calibration` | per camera: `f_u`, `f_v`, `c_u`, `c_v`, distortion `k1 k2 p1 p2 k3`, a 4x4 extrinsic, width, height. | **[data]** |
 
@@ -233,12 +250,12 @@ above:
 python waymo/convert.py --input <folder> --segment <id> --out <dir>
 ```
 
-`<folder>` holds `lidar/`, `lidar_calibration/`, `lidar_pose/` and
-`vehicle_pose/`. It can be a local folder, `gs://...` or `s3://...`.
+`<folder>` holds `lidar/`, `lidar_calibration/`, `lidar_pose/`, `lidar_box/`
+and `vehicle_pose/`. It can be a local folder, `gs://...` or `s3://...`.
 
 Add `--frames N` to write range images and per-box poses for the first N frames only (frame
-numbers 0 to N - 1). `calibration.bin` and `poses.bin` are always written
-whole. Two frames are 20.8 MB and take a few seconds.
+numbers 0 to N - 1). `calibration.bin`, `poses.bin` and `boxes.bin` are
+always written whole. Two frames are 20.8 MB and take a few seconds.
 
 The full output for the checked segment is 2.88 GB in 1196 files (18.6 s
 from local Parquet):
@@ -246,6 +263,7 @@ from local Parquet):
 ```
 <out>/calibration.bin
 <out>/poses.bin
+<out>/boxes.bin
 <out>/range/frame0000_laser1.bin
 <out>/range/frame0000_laser2.bin
 ...
@@ -255,7 +273,7 @@ from local Parquet):
 <out>/range/frame0198_laser1_pose.bin
 ```
 
-Rules for all four kinds of file:
+Rules for all five kinds of file:
 
 - **Nothing is changed.** Every number is the one in the Parquet file: Waymo's
   order, Waymo's axes, metres and radians. Checked on 2026-11-24: all 995
@@ -346,11 +364,38 @@ Then, for each frame in time order:
 
 Each frame takes 136 bytes. The checked segment gives 27,076 bytes.
 
+### `boxes.bin`: every labelled object box
+
+| Bytes | Type | Field |
+| --- | --- | --- |
+| 8 | char[8] | the letters `PWBOXES1` |
+| 4 | int | number of boxes |
+
+Then, for each box, sorted by frame number, then object id:
+
+| Bytes | Type | Field |
+| --- | --- | --- |
+| 8 | long long | timestamp in microseconds |
+| 4 | int | frame number |
+| 4 | int | type (Waymo's int8, widened) |
+| 4 | int | L, the length of the object id in bytes |
+| L | char[L] | the object id, ASCII, no terminating zero |
+| 3 * 8 | double | centre x, y, z |
+| 3 * 8 | double | size x, y, z |
+| 8 | double | heading |
+| 8 | long long | `num_lidar_points_in_box` |
+| 8 | long long | `num_top_lidar_points_in_box` |
+
+Each box takes 92 + L bytes. The checked segment gives 2,124,174 bytes
+(L = 22 for every id). Checked on 2026-11-28: all 18633 rows read back by
+`readWaymoBoxes` equal to the Parquet file, in (frame, id) order.
+
 ### Reading the files in C++
 
 `io/waymo/waymofile.h` has one reader per kind of file: `readWaymoRange`,
 `readWaymoCalibration` and `readWaymoPoses`. `production/waymo/waymofile.h`
-also has `readWaymoLidarPose` for the per-box pose files. They return the numbers exactly
+also has `readWaymoLidarPose` for the per-box pose files and `readWaymoBoxes`
+for `boxes.bin`. They return the numbers exactly
 as stored: nothing is reordered, flipped or turned into angles. Each one
 checks the 8 letters, the sizes in the header and the size of the file. On a
 problem it prints one line to stderr naming the file and the reason, and

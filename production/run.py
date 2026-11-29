@@ -7,13 +7,17 @@
     python production/run.py <segment> --merge --hold 50      every frame but 50
     python production/run.py <segment> --check 20 --against 21   step 8 check: frame 20
                                                               vs frame 21, both by their poses
+    python production/run.py <segment> --merge --static       step 9: without moving objects
+    python production/run.py <segment> --check 20 --against 21 --static
+    python production/run.py <segment> --count-check          step 9: dots in Waymo's boxes
 
 data/<segment>/ must already hold step 1's output (production/waymo/convert.py).
 This never downloads anything. The point cloud goes to
 output/<segment>/frameFFFF_laserL_vehicle.bin, a point-cloud file (pointcloud.h),
 in the vehicle frame. --merge writes output/<segment>/<segment>_world.bin
 (or <segment>_world_hold0050.bin with --hold 50), the top laser's frames in
-the world frame, origin at frame 0's vehicle position.
+the world frame, origin at frame 0's vehicle position. --static drops the dots
+inside the boxes of objects that move (output: <segment>_world_static.bin).
 
 To look at a result, from the repo root (VS Code forwards the port; open
 http://localhost:8000 on the Mac):
@@ -85,9 +89,15 @@ def main():
     parser.add_argument("--check", type=int, metavar="F",
                         help="step 8 check: frame F's ranges against frame K's dots, both placed by their poses")
     parser.add_argument("--against", type=int, metavar="K", help="with --check: the other frame")
+    parser.add_argument("--static", action="store_true",
+                        help="with --merge or --check: drop the dots inside moving objects' boxes")
+    parser.add_argument("--count-check", action="store_true",
+                        help="step 9 check: our dots in each Waymo box vs Waymo's count")
     args = parser.parse_args()
     if args.hold is not None and not args.merge:
         sys.exit("--hold goes with --merge")
+    if args.static and not (args.merge or args.check is not None):
+        sys.exit("--static goes with --merge or --check")
 
     if args.segment is None:
         list_segments()
@@ -100,16 +110,23 @@ def main():
 
     if (args.check is None) != (args.against is None):
         sys.exit("--check and --against go together")
+    if args.count_check:
+        cmd = [build("check_points_in_boxes"), folder]
+        print("$ " + " ".join(cmd), flush=True)
+        return subprocess.run(cmd).returncode
+
+    static = ["--static"] if args.static else []
     if args.check is not None:
-        cmd = [build("check_held_out"), folder, str(args.check), str(args.against)]
+        cmd = [build("check_held_out"), folder, str(args.check), str(args.against)] + static
         print("$ " + " ".join(cmd), flush=True)
         return subprocess.run(cmd).returncode
 
     if args.merge:
         program = build("merge_drive")
-        name = f"{args.segment}_world" + ("" if args.hold is None else f"_hold{args.hold:04d}") + ".bin"
+        name = (f"{args.segment}_world" + ("_static" if args.static else "") +
+                ("" if args.hold is None else f"_hold{args.hold:04d}") + ".bin")
         out = os.path.join(OUTPUT, args.segment, name)
-        cmd = [program, folder, out] + ([] if args.hold is None else [str(args.hold)])
+        cmd = [program, folder, out] + ([] if args.hold is None else [str(args.hold)]) + static
         print("$ " + " ".join(cmd), flush=True)
         return subprocess.run(cmd).returncode
 

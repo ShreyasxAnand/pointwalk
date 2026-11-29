@@ -1,5 +1,5 @@
 // The step 8 check: do two frames, each placed in the world by its pose, agree?
-// Usage: check_held_out <converted folder> <frame F> <other frame K>
+// Usage: check_held_out <converted folder> <frame F> <other frame K> [--static]
 // Puts frame K's returns in the world frame, draws them as a 360 depth
 // picture from frame F's sensor, then compares each of F's returns with the
 // picture's depth in the box its own dot lands in. Prints how far apart the
@@ -7,6 +7,8 @@
 // (absolute and signed) in cm. Normally started by run.py --check F --against K.
 // One frame against one, not against the whole merged cloud: a box that
 // keeps the nearest of ~200 frames' dots reads short (step 8 log).
+// --static (step 9): drop the dots inside moving objects' boxes in BOTH
+// frames first, as merge_drive --static does.
 // Exits with 1 on any error, after printing it to stderr.
 
 #include <algorithm>  // nth_element
@@ -21,8 +23,11 @@
 #include "generic/geometry.h"           // Transform, composeTransforms, invertTransform,
                                         // sphericalToSensor, sensorToPano, rangeMinReturn
 #include "generic/range_image.h"        // SensorModel, RangeFrame
-#include "generic/launch.cuh"           // rangeToVehicleGPU, vehicleToWorldGPU, panoDepthGPU, panoEmpty
-#include "adapters/waymo_frame.h"       // loadWaymoSensor, loadWaymoFrame, loadWaymoPoses, waymoPositionOf
+#include "generic/launch.cuh"           // rangeToVehicleGPU, vehicleToWorldGPU, panoDepthGPU, panoEmpty,
+                                        // dropInObjectBoxesGPU
+#include "generic/moving_objects.h"     // movingObjectMinTravel
+#include "adapters/waymo_frame.h"       // loadWaymoSensor, loadWaymoFrame, loadWaymoPoses, waymoPositionOf,
+                                        // loadWaymoMovingObjectBoxes
 #include "adapters/waymo_adapter.h"     // waymoVehicleToWorld
 
 const int laser = 1;               // the top laser, as in merge_drive
@@ -47,15 +52,21 @@ bool parseFrame(const char* text, int& value) {
 }
 
 int main(int argc, char** argv) {
-  if (argc != 4) {
-    fprintf(stderr, "usage: %s <converted folder> <frame F> <other frame K>\n", argv[0]);
+  bool staticScene = false;
+  std::vector<const char*> args;   // everything but --static
+  for (int i = 1; i < argc; i++) {
+    if (std::string(argv[i]) == "--static") staticScene = true;
+    else args.push_back(argv[i]);
+  }
+  if (args.size() != 3) {
+    fprintf(stderr, "usage: %s <converted folder> <frame F> <other frame K> [--static]\n", argv[0]);
     return 1;
   }
-  const std::string folder = argv[1];
+  const std::string folder = args[0];
   int frame = 0, other = 0;
-  for (int i : {2, 3}) {
-    if (!parseFrame(argv[i], i == 2 ? frame : other)) {
-      fprintf(stderr, "frames must be whole numbers, 0 or more, got \"%s\"\n", argv[i]);
+  for (int i : {1, 2}) {
+    if (!parseFrame(args[i], i == 1 ? frame : other)) {
+      fprintf(stderr, "frames must be whole numbers, 0 or more, got \"%s\"\n", args[i]);
       return 1;
     }
   }
@@ -79,6 +90,18 @@ int main(int argc, char** argv) {
   if (!loadWaymoFrame(folder.c_str(), frame, laser, rangeFrame)) return 1;
   double origin[3];
   waymoPositionOf(poses[0], origin);               // the same origin as merge_drive
+  std::vector<std::vector<ObjectBox>> movingBoxesOfFrame;   // --static only
+  int numMoving = 0, numObjects = 0;
+  int droppedF = 0, droppedK = 0;
+  if (staticScene) {
+    if (!loadWaymoMovingObjectBoxes(folder.c_str(), poses, origin, movingObjectMinTravel,
+                                    movingBoxesOfFrame, numMoving, numObjects)) return 1;
+    std::vector<Point> framePoints;   // F's dots, vehicle frame: only needed for the drop
+    if (!rangeToVehicleGPU(sensor, rangeFrame, framePoints)) return 1;
+    for (float r : rangeFrame.ranges) droppedF += r > rangeMinReturn;
+    if (!dropInObjectBoxesGPU(framePoints, movingBoxesOfFrame[frame], objectBoxMargin, rangeFrame.ranges)) return 1;
+    for (float r : rangeFrame.ranges) droppedF -= r > rangeMinReturn;
+  }
   Transform vehicleToWorld, sensorToWorld, worldToSensor;
   waymoVehicleToWorld(poses[frame], origin, vehicleToWorld);
   composeTransforms(sensor.mount, vehicleToWorld, sensorToWorld);   // sensor -> vehicle -> world
@@ -96,6 +119,11 @@ int main(int argc, char** argv) {
   std::vector<Point> vehiclePoints, worldPoints;
   if (!loadWaymoFrame(folder.c_str(), other, laser, otherFrame)) return 1;
   if (!rangeToVehicleGPU(sensor, otherFrame, vehiclePoints)) return 1;
+  if (staticScene) {
+    for (float r : otherFrame.ranges) droppedK += r > rangeMinReturn;
+    if (!dropInObjectBoxesGPU(vehiclePoints, movingBoxesOfFrame[other], objectBoxMargin, otherFrame.ranges)) return 1;
+    for (float r : otherFrame.ranges) droppedK -= r > rangeMinReturn;
+  }
   Transform otherToWorld;
   waymoVehicleToWorld(poses[other], origin, otherToWorld);
   const std::vector<Transform> otherToWorldOfBox(vehiclePoints.size(), otherToWorld);
@@ -134,6 +162,9 @@ int main(int argc, char** argv) {
 
   printf("frame %d against frame %d: %.2f m apart, picture %d x %d, %zu dots from frame %d\n",
          frame, other, apart, panoW, panoH, pts.size(), other);
+  if (staticScene)
+    printf("static: %d of %d objects move; dropped %d dots in frame %d, %d in frame %d\n",
+           numMoving, numObjects, droppedF, frame, droppedK, other);
   printf("returns in frame %d: %d; compared: %zu; in a picture box with no dot from frame %d: %d\n",
          frame, returns, gaps.size(), other, emptyBox);
   printf("median |difference|: %.2f cm\n", median(gaps) * 100.0f);

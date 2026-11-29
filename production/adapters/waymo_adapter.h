@@ -2,15 +2,15 @@
 #define POINTWALK_ADAPTERS_WAYMO_ADAPTER_H
 
 // Waymo adapter: one laser's raw calibration -> tilts, turns and the mount for
-// geometry.h; a frame's raw pose -> vehicleToWorld. The only code that knows
-// Waymo's conventions.
+// geometry.h; a frame's raw pose -> vehicleToWorld; a labelled box -> an
+// ObjectBox. The only code that knows Waymo's conventions.
 // Waymo axes: x forward, y left, z up. Raw file layout: waymo/DATA_FORMAT.md.
 
 #include <cmath>       // atan2, cos, sin
 #include <cstdio>      // fprintf
 #include <vector>
-#include "../waymo/waymofile.h"       // WaymoLaserCalibration, WaymoPose
-#include "../generic/geometry.h"     // Transform
+#include "../waymo/waymofile.h"       // WaymoLaserCalibration, WaymoPose, WaymoBox
+#include "../generic/geometry.h"     // Transform, ObjectBox, invertTransform
 
 // The tilt of each row.
 // In:  the laser's calibration, the number of rows.
@@ -128,6 +128,40 @@ inline void waymoVehicleToWorldPerBox(const float pose[6], const double origin[3
   M[4] = sy * cp;   M[5] = sy * sp * sr + cy * cr;   M[6]  = sy * sp * cr - cy * sr;   M[7]  = pose[4] - origin[1];
   M[8] = -sp;       M[9] = cp * sr;                  M[10] = cp * cr;                  M[11] = pose[5] - origin[2];
   waymoMatrixToTransform(M, vehicleToWorld);
+}
+
+// ===== Step 9: static scene, drop dots inside moving objects' boxes =====
+
+// One Waymo box -> an ObjectBox.
+// In:  box: centre cx, cy, cz (Waymo vehicle axes, metres, middle of the box);
+//      size sx (length, along heading), sy (width), sz (height);
+//      heading h (radians, about Waymo +z (up), 0 = Waymo +x, positive turns left).
+//      object: the object's number (0 .. numObjects - 1).
+// Out: out, Pointwalk axes.
+//
+// Box -> vehicle in Waymo axes: Rz(h), then shift by the centre:
+//    [ cos h  -sin h  0 | cx ]
+//    [ sin h   cos h  0 | cy ]
+//    [ 0       0      1 | cz ]
+// waymoMatrixToTransform maps it to Pointwalk (x = -Waymo y, y = -Waymo z, z = Waymo x):
+//    R = [ cos h  0  -sin h ]     columns = the box's axes in the vehicle frame:
+//        [ 0      1   0     ]       right (cos h, 0, sin h), down (0, 1, 0),
+//        [ sin h  0   cos h ]       forward (-sin h, 0, cos h)  -> Pointwalk turn = -h
+//    t = (-cy, -cz, cx)
+// Sizes: Waymo x (length) -> box z, y (width) -> box x, z (height) -> box y.
+inline void waymoBoxToObjectBox(const WaymoBox& box, int object, ObjectBox& out)
+{
+  const double c = cos(box.heading), s = sin(box.heading);
+  const double M[12] = { c, -s, 0, box.center[0],
+                         s,  c, 0, box.center[1],
+                         0,  0, 1, box.center[2] };
+  Transform boxToVehicle;
+  waymoMatrixToTransform(M, boxToVehicle);
+  invertTransform(boxToVehicle, out.vehicleToBox);
+  out.object = object;
+  out.halfSize[0] = static_cast<float>(box.size[1] / 2);   // width
+  out.halfSize[1] = static_cast<float>(box.size[2] / 2);   // height
+  out.halfSize[2] = static_cast<float>(box.size[0] / 2);   // length
 }
 
 #endif

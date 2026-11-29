@@ -92,6 +92,31 @@ __global__ void vehicleToWorldKernel(const Point* vehiclePoints, const float* ra
   worldPoints[box] = Point{xw, yw, zw};
 }
 
-// Step 8:
+// ===== Step 9: static scene, drop dots inside moving objects' boxes =====
+
+// Drop every dot that falls inside one of this frame's object boxes.
+// In:  vehiclePoints, numBoxes dots from rangeToVehicleKernel (one per range-image box);
+//      ranges, same order; objectBoxes, numObjectBoxes boxes of this frame,
+//      vehicle frame (the caller passes only moving objects); margin (metres)
+//      added to each half size (insideObjectBox).
+// Out: ranges: a dot with a return that is inside a grown box gets
+//      rangeMinReturn (no return). Every other entry is unchanged, including
+//      entries that had no return. Lengths unchanged.
+// One thread per dot, looping over the object boxes; each writes only its own slot: no atomics.
+__global__ void dropInObjectBoxesKernel(const Point* vehiclePoints, float* ranges, int numBoxes,
+                                        const ObjectBox* objectBoxes, int numObjectBoxes,
+                                        float margin) {
+  const int box = blockIdx.x * blockDim.x + threadIdx.x;
+  if (box >= numBoxes) return;
+  if (ranges[box] <= rangeMinReturn) return;
+  const Point vehiclePoint = vehiclePoints[box];
+  for (int i = 0; i < numObjectBoxes; ++i) {
+    const ObjectBox& objectBox = objectBoxes[i];
+    if (insideObjectBox(vehiclePoint.x, vehiclePoint.y, vehiclePoint.z, objectBox, margin)) {
+      ranges[box] = rangeMinReturn;
+      return;
+    }
+  }
+}
 
 #endif

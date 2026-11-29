@@ -3,13 +3,14 @@
     python convert.py --input <folder> --segment <id> --out <dir>
     python convert.py --input <folder> --segment <id> --out <dir> --frames 3
 
-<folder> holds lidar/, lidar_calibration/, lidar_pose/ and vehicle_pose/. It
-can be a local folder, gs://... or s3://...
+<folder> holds lidar/, lidar_calibration/, lidar_pose/, lidar_box/ and
+vehicle_pose/. It can be a local folder, gs://... or s3://...
 
 What gets written (the byte layout is in DATA_FORMAT.md):
 
     <out>/calibration.bin                    every laser: extrinsic, beam inclinations
     <out>/poses.bin                          every frame: timestamp, vehicle pose
+    <out>/boxes.bin                          every labelled object box of every frame
     <out>/range/frame0000_laser1.bin         one range image: first return, all channels
     <out>/range/frame0000_laser2.bin         ...
     <out>/range/frame0000_laser1_pose.bin    one per-box pose image (top laser only)
@@ -18,7 +19,8 @@ No number is changed on the way: same order, same axes, same units as Waymo
 stores them. This file does no geometry.
 
 --frames N writes range images and per-box poses for the first N frames only (frame numbers 0 to
-N - 1). calibration.bin and poses.bin are small and are always written whole.
+N - 1). calibration.bin, poses.bin and boxes.bin are small and are always
+written whole.
 """
 
 import argparse
@@ -77,6 +79,32 @@ def write_poses(fs, root, segment, out_dir):
             f.write(transform.tobytes())
             frame_of[timestamp] = frame
     return frame_of
+
+
+def write_boxes(fs, root, segment, out_dir, frame_of):
+    """Write boxes.bin: every row of lidar_box, sorted by frame, then object id. Returns the row count."""
+    path = wod.require_table(fs, root, "lidar_box", segment)
+    columns = ([wod.KEY_TIMESTAMP, wod.KEY_OBJECT] + wod.BOX_CENTER + wod.BOX_SIZE +
+               [wod.BOX_HEADING, wod.BOX_TYPE, wod.BOX_NUM_POINTS, wod.BOX_NUM_TOP_POINTS])
+    table = pd.read_parquet(path, columns=columns, filesystem=fs)
+    unknown = set(int(t) for t in table[wod.KEY_TIMESTAMP]) - set(frame_of)
+    if unknown:
+        raise SystemExit(f"lidar_box has {len(unknown)} timestamps with no row in vehicle_pose, first {min(unknown)}")
+    table = table.assign(frame=[frame_of[int(t)] for t in table[wod.KEY_TIMESTAMP]])
+    table = table.sort_values(["frame", wod.KEY_OBJECT])
+    if table.duplicated(["frame", wod.KEY_OBJECT]).any():
+        raise SystemExit("lidar_box has one object twice in the same frame")
+
+    with open(os.path.join(out_dir, "boxes.bin"), "wb") as f:
+        f.write(struct.pack("<8si", b"PWBOXES1", len(table)))
+        for _, row in table.iterrows():
+            object_id = row[wod.KEY_OBJECT].encode("ascii")
+            f.write(struct.pack("<qiii", int(row[wod.KEY_TIMESTAMP]), int(row["frame"]),
+                                int(row[wod.BOX_TYPE]), len(object_id)))
+            f.write(object_id)
+            f.write(struct.pack("<7d", *(float(row[c]) for c in wod.BOX_CENTER + wod.BOX_SIZE + [wod.BOX_HEADING])))
+            f.write(struct.pack("<qq", int(row[wod.BOX_NUM_POINTS]), int(row[wod.BOX_NUM_TOP_POINTS])))
+    return len(table)
 
 
 def write_range_images(fs, root, segment, out_dir, frame_of, lasers, max_frames=None):
@@ -179,7 +207,7 @@ def write_lidar_poses(fs, root, segment, out_dir, frame_of, max_frames=None):
 
 def main():
     parser = argparse.ArgumentParser(description="Waymo v2 segment (Parquet) -> plain binary files. Layout: DATA_FORMAT.md")
-    parser.add_argument("--input", required=True, help="folder holding lidar/, lidar_calibration/, lidar_pose/, vehicle_pose/ (local, gs:// or s3://)")
+    parser.add_argument("--input", required=True, help="folder holding lidar/, lidar_calibration/, lidar_pose/, lidar_box/, vehicle_pose/ (local, gs:// or s3://)")
     parser.add_argument("--segment", required=True, help="segment id: a file name in those folders, without .parquet")
     parser.add_argument("--out", required=True, help="local folder to write into (created if missing)")
     parser.add_argument("--frames", type=int, help="write range images and poses for the first N frames only (default: every frame)")
@@ -188,8 +216,8 @@ def main():
         raise SystemExit("--frames must be 1 or more")
 
     fs, root = wod.open_dataset(args.input)
-    # Stop before creating anything if one of the four tables is missing.
-    for tag in ("lidar_calibration", "vehicle_pose", "lidar", "lidar_pose"):
+    # Stop before creating anything if one of the five tables is missing.
+    for tag in ("lidar_calibration", "vehicle_pose", "lidar", "lidar_pose", "lidar_box"):
         wod.require_table(fs, root, tag, args.segment)
     os.makedirs(args.out, exist_ok=True)
 
@@ -198,6 +226,9 @@ def main():
 
     frame_of = write_poses(fs, root, args.segment, args.out)
     print(f"poses.bin: {len(frame_of)} frames")
+
+    num_boxes = write_boxes(fs, root, args.segment, args.out, frame_of)
+    print(f"boxes.bin: {num_boxes} object boxes")
 
     shapes, written, total_bytes = write_range_images(fs, root, args.segment, args.out, frame_of,
                                                       lasers, args.frames)

@@ -1,11 +1,12 @@
 #ifndef WAYMOFILE_H
 #define WAYMOFILE_H
 
-// Readers for the four kinds of file that waymo/convert.py writes:
+// Readers for the five kinds of file that waymo/convert.py writes:
 //   range/frameFFFF_laserL.bin        one range image          -> readWaymoRange
 //   range/frameFFFF_laserL_pose.bin   one per-box pose image   -> readWaymoLidarPose
 //   calibration.bin                   every laser's calibration -> readWaymoCalibration
 //   poses.bin                         every frame's vehicle pose -> readWaymoPoses
+//   boxes.bin                         every labelled object box  -> readWaymoBoxes
 // The byte layout is in waymo/DATA_FORMAT.md, part 2. Plain C++, no CUDA in here.
 //
 // RAW ON PURPOSE. These hand back the numbers exactly as they are in the file:
@@ -23,6 +24,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <vector>
 
 static_assert(sizeof(int) == 4 && sizeof(long long) == 8, "the files use 4-byte int and 8-byte long long");
@@ -67,6 +69,20 @@ struct WaymoLidarPose {
                                //   values[(row * W + col) * 6 + c], c: roll, pitch,
                                //   yaw (radians), x, y, z (metres), vehicle -> world.
                                // A box with no return holds six zeros.
+};
+
+// One labelled object box at one frame (one row of Waymo's lidar_box table).
+// Vehicle frame of that frame, Waymo axes (x forward, y left, z up).
+struct WaymoBox {
+  long long timestamp;          // the frame's time, in microseconds
+  int frame;                    // frame number: place in time order, from 0
+  int type;                     // 1 vehicle, 2 pedestrian, 3 sign, 4 cyclist
+  std::string objectId;         // the object's id, the same in every frame
+  double center[3];             // x, y, z of the box's middle, metres
+  double size[3];               // x: length (along heading), y: width, z: height, metres
+  double heading;               // radians about +z (up), 0 = +x, positive turns left
+  long long numLidarPoints;     // Waymo's num_lidar_points_in_box
+  long long numTopLidarPoints;  // Waymo's num_top_lidar_points_in_box
 };
 
 // ---- helpers used only in this file ----
@@ -290,6 +306,75 @@ inline bool readWaymoLidarPose(const char* path, WaymoLidarPose& pose) {
   pose.values.resize((size_t)count);
   if (fread(pose.values.data(), sizeof(float), (size_t)count, f) != (size_t)count)
     return waymoFail(f, path, "could not read all the values");
+  fclose(f);
+  return true;
+}
+
+// Read boxes.bin: every labelled object box, sorted by frame, then object id.
+// In:  the path.
+// Out: boxes, numbers as stored; false (after printing why) if the file is
+//      missing, is not a boxes file, an entry does not fit, or bytes are left over.
+inline bool readWaymoBoxes(const char* path, std::vector<WaymoBox>& boxes) {
+  const long long headerBytes = 12;
+  const long long fixedBytesPerBox = 8 + 4 + 4 + 4 + 7 * 8 + 8 + 8;   // all but the id's letters
+  const int longestId = 256;
+  char why[200];
+  boxes.clear();
+
+  FILE* f = fopen(path, "rb");
+  if (!f) return waymoFail(f, path, "cannot open the file");
+  long long size = waymoFileSize(f);
+  if (size < headerBytes) {
+    snprintf(why, sizeof why, "file is %lld bytes, shorter than the %lld-byte header", size, headerBytes);
+    return waymoFail(f, path, why);
+  }
+
+  char magic[8];
+  int numBoxes = 0;
+  if (fread(magic, 1, 8, f) != 8 || fread(&numBoxes, sizeof(int), 1, f) != 1)
+    return waymoFail(f, path, "could not read the header");
+  if (memcmp(magic, "PWBOXES1", 8) != 0)
+    return waymoFail(f, path, "does not start with PWBOXES1, so it is not a boxes file");
+  if (numBoxes < 0 || (long long)numBoxes * fixedBytesPerBox > size - headerBytes) {
+    snprintf(why, sizeof why, "impossible number of boxes in the header: %d", numBoxes);
+    return waymoFail(f, path, why);
+  }
+
+  long long used = headerBytes;   // bytes of the file accounted for so far
+  boxes.resize((size_t)numBoxes);
+  for (int i = 0; i < numBoxes; i++) {
+    WaymoBox& b = boxes[i];
+    int idLength = 0;
+    bool ok = size - used >= fixedBytesPerBox
+           && fread(&b.timestamp, sizeof(long long), 1, f) == 1
+           && fread(&b.frame, sizeof(int), 1, f) == 1
+           && fread(&b.type, sizeof(int), 1, f) == 1
+           && fread(&idLength, sizeof(int), 1, f) == 1;
+    if (!ok || idLength <= 0 || idLength > longestId || size - used - fixedBytesPerBox < idLength) {
+      snprintf(why, sizeof why, "box %d of %d does not fit in the file (id length %d)", i + 1, numBoxes, idLength);
+      boxes.clear();
+      return waymoFail(f, path, why);
+    }
+    char id[longestId];
+    ok = fread(id, 1, (size_t)idLength, f) == (size_t)idLength
+      && fread(b.center, sizeof(double), 3, f) == 3
+      && fread(b.size, sizeof(double), 3, f) == 3
+      && fread(&b.heading, sizeof(double), 1, f) == 1
+      && fread(&b.numLidarPoints, sizeof(long long), 1, f) == 1
+      && fread(&b.numTopLidarPoints, sizeof(long long), 1, f) == 1;
+    if (!ok) {
+      boxes.clear();
+      return waymoFail(f, path, "could not read a box");
+    }
+    b.objectId.assign(id, (size_t)idLength);
+    used += fixedBytesPerBox + idLength;
+  }
+
+  if (used != size) {
+    snprintf(why, sizeof why, "file is %lld bytes, but its %d boxes take exactly %lld", size, numBoxes, used);
+    boxes.clear();
+    return waymoFail(f, path, why);
+  }
   fclose(f);
   return true;
 }
