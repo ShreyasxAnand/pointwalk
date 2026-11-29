@@ -27,7 +27,7 @@ __global__ void panoDepthKernel(const Point* pts, int N, Transform worldToSensor
   Point pt = pts[idx];
   float x, y, z;
   float u, v, distance;
-  // worldToSensor(pt.x, pt.y, pt.z, cam, x, y, z);   // YOUR LINE: replace with applyTransform
+  applyTransform(pt.x, pt.y, pt.z, worldToSensor, x, y, z);   // world -> sensor
   sensorToPano(x, y, z, W, H, u, v, distance);
   if (distance < panoMinDistance) return;   // too close to be real: skip
   int col = static_cast<int>(u);

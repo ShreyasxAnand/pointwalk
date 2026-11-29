@@ -34,8 +34,8 @@ python production/run.py <segment> [--frame F] [--laser L]
 # Stage 6: merge every converted frame of the top laser, world frame
 python production/run.py <segment> --merge [--hold F]
 
-# Step 8 check: merge without frame F, draw it from F's sensor, compare with F
-python production/run.py <segment> --check F
+# Step 8 check: frame K's dots, drawn from frame F's sensor, against F's ranges
+python production/run.py <segment> --check F --against K
 
 # Look at a result (from the repo root; VS Code forwards the port,
 # open http://localhost:8000 on the Mac)

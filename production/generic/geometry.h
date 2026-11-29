@@ -79,7 +79,15 @@ HD inline void applyTransform(float x, float y, float z, const Transform& transf
 //          -> aToC = R {{-1,0,0},{0,1,0},{0,0,-1}}, t (5, -1.5, -10).
 HD inline void composeTransforms(const Transform& aToB, const Transform& bToC, Transform& aToC)
 {
-  // YOUR BODY
+  // bToC.R * (aToB.R * p + aToB.t) + bToC.t
+  //   = (bToC.R * aToB.R) * p + (bToC.R * aToB.t + bToC.t)
+  Transform out;   // a local, so aToC may be the same object as an input
+  for (int i = 0; i < 3; i++) {
+    for (int j = 0; j < 3; j++)
+      out.R[i][j] = bToC.R[i][0] * aToB.R[0][j] + bToC.R[i][1] * aToB.R[1][j] + bToC.R[i][2] * aToB.R[2][j];
+    out.t[i] = bToC.R[i][0] * aToB.t[0] + bToC.R[i][1] * aToB.t[1] + bToC.R[i][2] * aToB.t[2] + bToC.t[i];
+  }
+  aToC = out;
 }
 
 // A transform backwards: aToB -> bToA. R must be a rotation (no stretch).
@@ -89,7 +97,13 @@ HD inline void composeTransforms(const Transform& aToB, const Transform& bToC, T
 //          -> R {{0,0,-1},{0,1,0},{1,0,0}}, t (5, 0, -10).
 HD inline void invertTransform(const Transform& aToB, Transform& bToA)
 {
-  // YOUR BODY
+  // q = R * p + t  ->  p = R^T * (q - t) = R^T * q - R^T * t   (R^-1 = R^T for a rotation)
+  Transform out;   // a local, so bToA may be the same object as aToB
+  for (int i = 0; i < 3; i++) {
+    for (int j = 0; j < 3; j++) out.R[i][j] = aToB.R[j][i];
+    out.t[i] = -(aToB.R[0][i] * aToB.t[0] + aToB.R[1][i] * aToB.t[1] + aToB.R[2][i] * aToB.t[2]);
+  }
+  bToA = out;
 }
 
 #endif

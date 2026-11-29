@@ -5,8 +5,8 @@
     python production/run.py <segment> --frame 5 --laser 1
     python production/run.py <segment> --merge                every frame, world frame
     python production/run.py <segment> --merge --hold 50      every frame but 50
-    python production/run.py <segment> --check 50            step 8 check: merge
-                                                              without 50, compare with 50
+    python production/run.py <segment> --check 20 --against 21   step 8 check: frame 20
+                                                              vs frame 21, both by their poses
 
 data/<segment>/ must already hold step 1's output (production/waymo/convert.py).
 This never downloads anything. The point cloud goes to
@@ -82,8 +82,9 @@ def main():
     parser.add_argument("--laser", type=int, default=1)
     parser.add_argument("--merge", action="store_true", help="merge every converted frame of the top laser, world frame")
     parser.add_argument("--hold", type=int, help="with --merge: leave this frame out")
-    parser.add_argument("--check", type=int, metavar="FRAME",
-                        help="step 8 check: merge without FRAME, compare the cloud with FRAME's own ranges")
+    parser.add_argument("--check", type=int, metavar="F",
+                        help="step 8 check: frame F's ranges against frame K's dots, both placed by their poses")
+    parser.add_argument("--against", type=int, metavar="K", help="with --check: the other frame")
     args = parser.parse_args()
     if args.hold is not None and not args.merge:
         sys.exit("--hold goes with --merge")
@@ -97,16 +98,12 @@ def main():
         sys.exit(f"Not converted: {folder}. Run production/waymo/convert.py first.")
     os.makedirs(os.path.join(OUTPUT, args.segment), exist_ok=True)
 
+    if (args.check is None) != (args.against is None):
+        sys.exit("--check and --against go together")
     if args.check is not None:
-        merge = build("merge_drive")
-        check = build("check_held_out")
-        out = os.path.join(OUTPUT, args.segment, f"{args.segment}_world_hold{args.check:04d}.bin")
-        for cmd in ([merge, folder, out, str(args.check)], [check, folder, out, str(args.check)]):
-            print("$ " + " ".join(cmd), flush=True)
-            code = subprocess.run(cmd).returncode
-            if code != 0:
-                return code
-        return 0
+        cmd = [build("check_held_out"), folder, str(args.check), str(args.against)]
+        print("$ " + " ".join(cmd), flush=True)
+        return subprocess.run(cmd).returncode
 
     if args.merge:
         program = build("merge_drive")

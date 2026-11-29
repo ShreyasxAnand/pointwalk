@@ -1,26 +1,27 @@
-// The step 8 check: does the merged cloud agree with a frame it was built without?
-// Usage: check_held_out <converted folder> <merged file, built with that frame held back> <frame>
-// Draws the merged cloud as a 360 depth picture from the held-back frame's
-// sensor, then compares each of that frame's returns with the picture's
-// depth in the box its own dot lands in. Prints the median difference in cm
-// and how many boxes were compared. Normally started by run.py --check.
+// The step 8 check: do two frames, each placed in the world by its pose, agree?
+// Usage: check_held_out <converted folder> <frame F> <other frame K>
+// Puts frame K's returns in the world frame, draws them as a 360 depth
+// picture from frame F's sensor, then compares each of F's returns with the
+// picture's depth in the box its own dot lands in. Prints how far apart the
+// two frames are, how many boxes were compared, and the median difference
+// (absolute and signed) in cm. Normally started by run.py --check F --against K.
+// One frame against one, not against the whole merged cloud: a box that
+// keeps the nearest of ~200 frames' dots reads short (step 8 log).
 // Exits with 1 on any error, after printing it to stderr.
 
 #include <algorithm>  // nth_element
 #include <cerrno>     // errno, ERANGE
 #include <climits>    // INT_MAX
-#include <cmath>      // fabsf
+#include <cmath>      // fabsf, sqrt
 #include <cstdio>
 #include <cstdlib>    // strtol
 #include <string>
 #include <vector>
-#include "generic/color.h"              // Color
 #include "generic/point.h"              // Point
-#include "generic/pointcloud.h"         // readPointCloud
 #include "generic/geometry.h"           // Transform, composeTransforms, invertTransform,
                                         // sphericalToSensor, sensorToPano, rangeMinReturn
 #include "generic/range_image.h"        // SensorModel, RangeFrame
-#include "generic/launch.cuh"           // panoDepthGPU, panoEmpty, CHECK
+#include "generic/launch.cuh"           // rangeToVehicleGPU, vehicleToWorldGPU, panoDepthGPU, panoEmpty
 #include "adapters/waymo_frame.h"       // loadWaymoSensor, loadWaymoFrame, loadWaymoPoses, waymoPositionOf
 #include "adapters/waymo_adapter.h"     // waymoVehicleToWorld
 
@@ -35,21 +36,33 @@ float median(std::vector<float>& values) {
   return values[k];
 }
 
+// A whole base-10 number, 0 or more, that fits in an int.
+bool parseFrame(const char* text, int& value) {
+  errno = 0;
+  char* end = nullptr;
+  const long v = strtol(text, &end, 10);
+  if (end == text || *end != '\0' || errno == ERANGE || v < 0 || v > INT_MAX) return false;
+  value = static_cast<int>(v);
+  return true;
+}
+
 int main(int argc, char** argv) {
   if (argc != 4) {
-    fprintf(stderr, "usage: %s <converted folder> <merged file> <held-back frame>\n", argv[0]);
+    fprintf(stderr, "usage: %s <converted folder> <frame F> <other frame K>\n", argv[0]);
     return 1;
   }
   const std::string folder = argv[1];
-  const std::string mergedPath = argv[2];
-  errno = 0;
-  char* end = nullptr;
-  const long v = strtol(argv[3], &end, 10);
-  if (end == argv[3] || *end != '\0' || errno == ERANGE || v < 0 || v > INT_MAX) {
-    fprintf(stderr, "frame must be a whole number, 0 or more, got \"%s\"\n", argv[3]);
+  int frame = 0, other = 0;
+  for (int i : {2, 3}) {
+    if (!parseFrame(argv[i], i == 2 ? frame : other)) {
+      fprintf(stderr, "frames must be whole numbers, 0 or more, got \"%s\"\n", argv[i]);
+      return 1;
+    }
+  }
+  if (frame == other) {
+    fprintf(stderr, "frame %d against itself: pick another frame\n", frame);
     return 1;
   }
-  const int frame = static_cast<int>(v);
 
   // ---- 1. The held-back frame and where its sensor was ----
   SensorModel sensor;
@@ -57,9 +70,11 @@ int main(int argc, char** argv) {
   std::vector<WaymoPose> poses;
   if (!loadWaymoSensor(folder.c_str(), laser, sensor)) return 1;
   if (!loadWaymoPoses(folder.c_str(), poses)) return 1;
-  if (frame >= static_cast<int>(poses.size())) {
-    fprintf(stderr, "frame %d: the drive has frames 0 to %d\n", frame, static_cast<int>(poses.size()) - 1);
-    return 1;
+  for (int f : {frame, other}) {
+    if (f >= static_cast<int>(poses.size())) {
+      fprintf(stderr, "frame %d: the drive has frames 0 to %d\n", f, static_cast<int>(poses.size()) - 1);
+      return 1;
+    }
   }
   if (!loadWaymoFrame(folder.c_str(), frame, laser, rangeFrame)) return 1;
   double origin[3];
@@ -69,15 +84,31 @@ int main(int argc, char** argv) {
   composeTransforms(sensor.mount, vehicleToWorld, sensorToWorld);   // sensor -> vehicle -> world
   invertTransform(sensorToWorld, worldToSensor);
 
-  // ---- 2. The merged cloud, drawn from that sensor ----
+  double atFrame[3], atOther[3];
+  waymoPositionOf(poses[frame], atFrame);
+  waymoPositionOf(poses[other], atOther);
+  const double apart = sqrt((atFrame[0] - atOther[0]) * (atFrame[0] - atOther[0]) +
+                            (atFrame[1] - atOther[1]) * (atFrame[1] - atOther[1]) +
+                            (atFrame[2] - atOther[2]) * (atFrame[2] - atOther[2]));
+
+  // ---- 2. Frame K in the world frame (as merge_drive does), drawn from F's sensor ----
+  RangeFrame otherFrame;
+  std::vector<Point> vehiclePoints, worldPoints;
+  if (!loadWaymoFrame(folder.c_str(), other, laser, otherFrame)) return 1;
+  if (!rangeToVehicleGPU(sensor, otherFrame, vehiclePoints)) return 1;
+  Transform otherToWorld;
+  waymoVehicleToWorld(poses[other], origin, otherToWorld);
+  const std::vector<Transform> otherToWorldOfBox(vehiclePoints.size(), otherToWorld);
+  if (!vehicleToWorldGPU(vehiclePoints, otherFrame.ranges, otherToWorldOfBox, worldPoints)) return 1;
   std::vector<Point> pts;
-  std::vector<Color> colors;
-  if (!readPointCloud(mergedPath.c_str(), pts, colors)) return 1;
+  for (size_t box = 0; box < worldPoints.size(); box++)
+    if (otherFrame.ranges[box] > rangeMinReturn) pts.push_back(worldPoints[box]);
   std::vector<float> depth;
   if (!panoDepthGPU(pts, worldToSensor, panoW, panoH, depth)) return 1;
 
   // ---- 3. Each return of the frame: its own range vs the picture's depth ----
   std::vector<float> gaps;        // |depth - range|, metres
+  std::vector<float> signedGaps;  // depth - range: negative means K's surface is nearer
   int returns = 0, emptyBox = 0;
   for (int row = 0; row < sensor.H; row++) {
     for (int col = 0; col < sensor.W; col++) {
@@ -93,6 +124,7 @@ int main(int argc, char** argv) {
       const float d = depth[static_cast<size_t>(pr) * panoW + pc];
       if (d >= panoEmpty) { emptyBox++; continue; }
       gaps.push_back(fabsf(d - range));
+      signedGaps.push_back(d - range);
     }
   }
   if (gaps.empty()) {
@@ -100,9 +132,11 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  printf("held-back frame %d, merged cloud %zu dots, picture %d x %d\n", frame, pts.size(), panoW, panoH);
-  printf("returns in the frame: %d; compared: %zu; in a picture box with no merged dot: %d\n",
-         returns, gaps.size(), emptyBox);
+  printf("frame %d against frame %d: %.2f m apart, picture %d x %d, %zu dots from frame %d\n",
+         frame, other, apart, panoW, panoH, pts.size(), other);
+  printf("returns in frame %d: %d; compared: %zu; in a picture box with no dot from frame %d: %d\n",
+         frame, returns, gaps.size(), other, emptyBox);
   printf("median |difference|: %.2f cm\n", median(gaps) * 100.0f);
+  printf("median signed difference (picture - range): %.2f cm\n", median(signedGaps) * 100.0f);
   return 0;
 }
