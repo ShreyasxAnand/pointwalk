@@ -6,7 +6,7 @@
 // Waymo's conventions.
 // Waymo axes: x forward, y left, z up. Raw file layout: waymo/DATA_FORMAT.md.
 
-#include <cmath>       // atan2
+#include <cmath>       // atan2, cos, sin
 #include <cstdio>      // fprintf
 #include <vector>
 #include "../waymo/waymofile.h"       // WaymoLaserCalibration, WaymoPose
@@ -119,7 +119,15 @@ inline void waymoVehicleToWorld(const WaymoPose& pose, const double origin[3],
 inline void waymoVehicleToWorldPerBox(const float pose[6], const double origin[3],
                                       Transform& vehicleToWorld)
 {
-  // YOUR BODY
+  const double cr = cos(pose[0]), sr = sin(pose[0]);   // roll:  about Waymo x
+  const double cp = cos(pose[1]), sp = sin(pose[1]);   // pitch: about Waymo y
+  const double cy = cos(pose[2]), sy = sin(pose[2]);   // yaw:   about Waymo z
+
+  double M[12];
+  M[0] = cy * cp;   M[1] = cy * sp * sr - sy * cr;   M[2]  = cy * sp * cr + sy * sr;   M[3]  = pose[3] - origin[0];
+  M[4] = sy * cp;   M[5] = sy * sp * sr + cy * cr;   M[6]  = sy * sp * cr - cy * sr;   M[7]  = pose[4] - origin[1];
+  M[8] = -sp;       M[9] = cp * sr;                  M[10] = cp * cr;                  M[11] = pose[5] - origin[2];
+  waymoMatrixToTransform(M, vehicleToWorld);
 }
 
 #endif
