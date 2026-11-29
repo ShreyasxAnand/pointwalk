@@ -8,6 +8,7 @@ pyarrow==21.0.0
 fsspec==2025.10.0
 gcsfs==2025.10.0
 s3fs==2025.10.0
+pillow==13.0.0      # convert.py decodes the camera photos (step 10)
 
 # numpy 2.0.2 is the last numpy for Python 3.9 (the Pointwalk conda env).
 # It has no build for Python 3.13 (Colab), so newer Pythons get 2.2.6.

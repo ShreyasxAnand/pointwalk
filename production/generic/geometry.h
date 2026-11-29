@@ -137,4 +137,35 @@ HD inline bool insideObjectBox(float x, float y, float z, const ObjectBox& box, 
   return true;
 }
 
+// ===== Step 10: colour each dot from the camera photos =====
+
+// A pinhole camera (no lens distortion). Camera frame as every frame here:
+// x right, y down, z forward = the looking direction.
+// Pixel (col, row) covers u in [col, col + 1) and v in [row, row + 1);
+// u grows right from the photo's left edge, v grows down from its top edge.
+struct CameraModel {
+  int width, height;          // photo size, pixels
+  float fx, fy;               // focal lengths, pixels
+  float cx, cy;               // where the looking direction lands: pixels from the left and top edges
+  Transform vehicleToCamera;  // vehicle frame -> camera frame
+};
+
+// A dot nearer than this along the looking direction (metres), or behind the
+// camera, is not in the photo.
+const float cameraMinDepth = 0.1f;
+
+// A dot in the camera frame -> where it lands in the photo.
+// In:  the dot (camera frame, metres), the camera (fx, fy, cx, cy).
+// Out: u, v: column and row as decimals (pixel (col, row) = (floor u, floor v));
+//      true if the dot is in front of the camera (z > cameraMinDepth); u, v
+//      unset otherwise. Whether (u, v) is inside the photo is the caller's test.
+HD inline bool cameraToPixel(float x, float y, float z, const CameraModel& camera,
+                             float& u, float& v)
+{
+  if (!(z > cameraMinDepth)) return false;
+  u = camera.fx * x / z + camera.cx;
+  v = camera.fy * y / z + camera.cy;
+  return true;
+}
+
 #endif

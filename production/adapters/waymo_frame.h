@@ -11,12 +11,14 @@
 #include <string>
 #include <vector>
 #include "../waymo/waymofile.h"          // readWaymoRange, readWaymoCalibration, readWaymoPoses, WaymoPose,
-                                         // readWaymoBoxes, WaymoBox
+                                         // readWaymoBoxes, WaymoBox, readWaymoCameraCalibration,
+                                         // readWaymoPhoto, readWaymoCameraPixels
 #include "../generic/range_image.h"      // SensorModel, RangeFrame
 #include "../generic/color.h"            // Color
 #include "../generic/moving_objects.h"   // findMovingObjects, keepMovingBoxes
+#include "../generic/photo.h"            // Photo, ReferencePixel
 #include "waymo_adapter.h"               // waymoTiltOfRow, waymoTurnOfColumn, waymoSensorToVehicle,
-                                         // waymoBoxToObjectBox, waymoVehicleToWorld
+                                         // waymoBoxToObjectBox, waymoVehicleToWorld, waymoCameraModel
 
 // Grey = waymoGreyDarkest + waymoGreySpan * sqrt(intensity, clamped to 0..1).
 // The root spreads out the many weak returns (~0.1).
@@ -200,6 +202,99 @@ inline bool loadWaymoMovingObjectBoxes(const char* folder, const std::vector<Way
   numObjects = static_cast<int>(objectIds.size());
   numMoving = 0;
   for (bool m : moving) numMoving += m;
+  return true;
+}
+
+// ===== Step 10: colour each dot from the camera photos =====
+
+const int waymoFrontCamera = 1;   // Waymo's name for the front camera
+
+// Every camera of the drive, in the order to colour with: the front camera last,
+// so it wins where photos overlap; the others by Waymo name.
+// In:  the converted folder (camera_calibration.bin).
+// Out: cameras; cameraNames[k] is Waymo's name of cameras[k] (for loadWaymoPhoto).
+//      false, with a message, on any problem.
+inline bool loadWaymoCameras(const char* folder, std::vector<CameraModel>& cameras,
+                             std::vector<int>& cameraNames) {
+  char path[1024];
+  snprintf(path, sizeof path, "%s/camera_calibration.bin", folder);
+  std::vector<WaymoCameraCalibration> raw;
+  if (!readWaymoCameraCalibration(path, raw)) return false;
+  std::vector<CameraModel> out;
+  std::vector<int> names;
+  const WaymoCameraCalibration* front = nullptr;
+  for (const WaymoCameraCalibration& c : raw) {   // the file is sorted by name
+    if (c.camera == waymoFrontCamera) { front = &c; continue; }
+    CameraModel m;
+    waymoCameraModel(c, m);
+    out.push_back(m);
+    names.push_back(c.camera);
+  }
+  if (!front) {
+    fprintf(stderr, "%s: no front camera (%d)\n", path, waymoFrontCamera);
+    return false;
+  }
+  CameraModel m;
+  waymoCameraModel(*front, m);
+  out.push_back(m);
+  names.push_back(front->camera);
+  cameras.swap(out);
+  cameraNames.swap(names);
+  return true;
+}
+
+// The path of one converted photo: <folder>/camera/frameFFFF_cameraC.bin.
+inline void waymoPhotoPath(char* path, size_t size, const char* folder, int frame, int camera) {
+  snprintf(path, size, "%s/camera/frame%04d_camera%d.bin", folder, frame, camera);
+}
+
+// One camera's photo at one frame.
+// In:  the converted folder, the frame, Waymo's camera name.
+// Out: photo; false, with a message, on any problem.
+inline bool loadWaymoPhoto(const char* folder, int frame, int camera, Photo& photo) {
+  char path[1024];
+  waymoPhotoPath(path, sizeof path, folder, frame, camera);
+  WaymoPhoto raw;
+  if (!readWaymoPhoto(path, raw)) return false;
+  photo.width = raw.width;
+  photo.height = raw.height;
+  photo.pixels.resize(static_cast<size_t>(raw.width) * raw.height);
+  for (size_t i = 0; i < photo.pixels.size(); i++)
+    photo.pixels[i] = Color{raw.rgb[3 * i], raw.rgb[3 * i + 1], raw.rgb[3 * i + 2]};
+  return true;
+}
+
+// Waymo's own pixel for each box of one range image (top laser).
+// In:  the converted folder, the frame, the laser, cameraNames (from loadWaymoCameras).
+// Out: pixels: 2 per range-image box, pixels[2 * box + k] for Waymo's k-th
+//      camera of that box; camera is an index into cameraNames, -1 for none.
+//      H, W: the range image's size. false, with a message, on any problem.
+inline bool loadWaymoReferencePixels(const char* folder, int frame, int laser,
+                                     const std::vector<int>& cameraNames,
+                                     std::vector<ReferencePixel>& pixels, int& H, int& W) {
+  char path[1024];
+  snprintf(path, sizeof path, "%s/range/frame%04d_laser%d_campix.bin", folder, frame, laser);
+  WaymoCameraPixels raw;
+  if (!readWaymoCameraPixels(path, raw)) return false;
+  const size_t numBoxes = static_cast<size_t>(raw.H) * raw.W;
+  std::vector<ReferencePixel> out(2 * numBoxes);
+  for (size_t box = 0; box < numBoxes; box++) {
+    for (int k = 0; k < 2; k++) {
+      const float* v = &raw.values[box * 6 + 3 * k];   // camera, x, y
+      const int name = static_cast<int>(v[0]);
+      int index = -1;
+      for (size_t c = 0; c < cameraNames.size(); c++)
+        if (cameraNames[c] == name) index = static_cast<int>(c);
+      if (name != 0 && index < 0) {
+        fprintf(stderr, "%s: box %zu names camera %d, which has no calibration\n", path, box, name);
+        return false;
+      }
+      out[2 * box + k] = ReferencePixel{index, v[1], v[2]};
+    }
+  }
+  pixels.swap(out);
+  H = raw.H;
+  W = raw.W;
   return true;
 }
 

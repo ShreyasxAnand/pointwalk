@@ -1,12 +1,15 @@
 #ifndef WAYMOFILE_H
 #define WAYMOFILE_H
 
-// Readers for the five kinds of file that waymo/convert.py writes:
+// Readers for the eight kinds of file that waymo/convert.py writes:
 //   range/frameFFFF_laserL.bin        one range image          -> readWaymoRange
 //   range/frameFFFF_laserL_pose.bin   one per-box pose image   -> readWaymoLidarPose
 //   calibration.bin                   every laser's calibration -> readWaymoCalibration
 //   poses.bin                         every frame's vehicle pose -> readWaymoPoses
 //   boxes.bin                         every labelled object box  -> readWaymoBoxes
+//   camera_calibration.bin            every camera's calibration -> readWaymoCameraCalibration
+//   camera/frameFFFF_cameraC.bin      one decoded photo           -> readWaymoPhoto
+//   range/frameFFFF_laserL_campix.bin Waymo's pixel per box       -> readWaymoCameraPixels
 // The byte layout is in waymo/DATA_FORMAT.md, part 2. Plain C++, no CUDA in here.
 //
 // RAW ON PURPOSE. These hand back the numbers exactly as they are in the file:
@@ -83,6 +86,40 @@ struct WaymoBox {
   double heading;               // radians about +z (up), 0 = +x, positive turns left
   long long numLidarPoints;     // Waymo's num_lidar_points_in_box
   long long numTopLidarPoints;  // Waymo's num_top_lidar_points_in_box
+};
+
+// One camera's calibration.
+struct WaymoCameraCalibration {
+  int camera;                   // Waymo's camera name, 1 to 5
+  int width, height;            // photo size, pixels
+  int shutterDirection;         // Waymo's rolling_shutter_direction
+  double f_u, f_v, c_u, c_v;    // intrinsics, pixels
+  double k1, k2, p1, p2, k3;    // lens distortion (unused in step 10 version 1)
+  double extrinsic[16];         // camera -> vehicle, 4x4 row by row, Waymo axes
+                                // (camera frame: x = looking direction, y left, z up)
+};
+
+// One photo of one camera at one frame, decoded by convert.py.
+struct WaymoPhoto {
+  long long timestamp;          // the frame's time, in microseconds
+  int frame;                    // frame number
+  int camera;                   // Waymo's camera name, 1 to 5
+  int width, height;            // pixels
+  double vehicleToWorld[16];    // Waymo's pose.transform for this photo, 4x4 row by row
+  double poseTimestamp;         // seconds
+  double shutter, triggerTime, readoutDoneTime;   // seconds (rolling shutter)
+  std::vector<unsigned char> rgb;   // width * height * 3 bytes, row by row, row 0 at
+                                    // the top: pixel (col, row) at (row * width + col) * 3
+};
+
+// Waymo's pixel for each box of one range image (lidar_camera_projection).
+struct WaymoCameraPixels {
+  long long timestamp;         // the frame's time, in microseconds
+  int frame;                   // frame number
+  int laser;                   // Waymo's laser name (1)
+  int H, W, C;                 // rows, columns, numbers per box (6)
+  std::vector<float> values;   // H * W * 6 numbers, box (row, col) at (row * W + col) * 6 + c,
+                               // c: camera, x, y, second camera, x, y (camera 0: none)
 };
 
 // ---- helpers used only in this file ----
@@ -375,6 +412,142 @@ inline bool readWaymoBoxes(const char* path, std::vector<WaymoBox>& boxes) {
     boxes.clear();
     return waymoFail(f, path, why);
   }
+  fclose(f);
+  return true;
+}
+
+// Read camera_calibration.bin: one entry per camera, smallest name first.
+// In:  the path.
+// Out: cameras; false (after printing why) on any problem.
+inline bool readWaymoCameraCalibration(const char* path, std::vector<WaymoCameraCalibration>& cameras) {
+  const long long headerBytes = 12;
+  const long long bytesPerCamera = 4 * 4 + 9 * 8 + 16 * 8;
+  char why[200];
+  cameras.clear();
+
+  FILE* f = fopen(path, "rb");
+  if (!f) return waymoFail(f, path, "cannot open the file");
+  long long size = waymoFileSize(f);
+  char magic[8];
+  int numCameras = 0;
+  if (size < headerBytes || fread(magic, 1, 8, f) != 8 || fread(&numCameras, sizeof(int), 1, f) != 1)
+    return waymoFail(f, path, "could not read the header");
+  if (memcmp(magic, "PWCAMCA1", 8) != 0)
+    return waymoFail(f, path, "does not start with PWCAMCA1, so it is not a camera calibration file");
+  if (numCameras <= 0 || numCameras > 64 || size != headerBytes + numCameras * bytesPerCamera) {
+    snprintf(why, sizeof why, "%d cameras in the header, file is %lld bytes (each camera takes %lld)",
+             numCameras, size, bytesPerCamera);
+    return waymoFail(f, path, why);
+  }
+  cameras.resize((size_t)numCameras);
+  for (WaymoCameraCalibration& c : cameras) {
+    bool ok = fread(&c.camera, sizeof(int), 1, f) == 1 && fread(&c.width, sizeof(int), 1, f) == 1
+           && fread(&c.height, sizeof(int), 1, f) == 1 && fread(&c.shutterDirection, sizeof(int), 1, f) == 1
+           && fread(&c.f_u, sizeof(double), 1, f) == 1 && fread(&c.f_v, sizeof(double), 1, f) == 1
+           && fread(&c.c_u, sizeof(double), 1, f) == 1 && fread(&c.c_v, sizeof(double), 1, f) == 1
+           && fread(&c.k1, sizeof(double), 1, f) == 1 && fread(&c.k2, sizeof(double), 1, f) == 1
+           && fread(&c.p1, sizeof(double), 1, f) == 1 && fread(&c.p2, sizeof(double), 1, f) == 1
+           && fread(&c.k3, sizeof(double), 1, f) == 1 && fread(c.extrinsic, sizeof(double), 16, f) == 16;
+    if (!ok || c.width <= 0 || c.height <= 0 || c.width > 100000 || c.height > 100000) {
+      cameras.clear();
+      return waymoFail(f, path, "could not read a camera, or its size is impossible");
+    }
+  }
+  fclose(f);
+  return true;
+}
+
+// Read one photo file (camera/frameFFFF_cameraC.bin).
+// In:  the path.
+// Out: photo, bytes as stored; false (after printing why) if the file is
+//      missing, is not a photo file, has impossible sizes, or is not exactly
+//      as long as its header says.
+inline bool readWaymoPhoto(const char* path, WaymoPhoto& photo) {
+  const long long headerBytes = 8 + 8 + 5 * 4 + 16 * 8 + 4 * 8;   // 196
+  char why[200];
+
+  FILE* f = fopen(path, "rb");
+  if (!f) return waymoFail(f, path, "cannot open the file");
+  long long size = waymoFileSize(f);
+  if (size < headerBytes) {
+    snprintf(why, sizeof why, "file is %lld bytes, shorter than the %lld-byte header", size, headerBytes);
+    return waymoFail(f, path, why);
+  }
+  char magic[8];
+  int channels = 0;
+  bool ok = fread(magic, 1, 8, f) == 8
+         && fread(&photo.timestamp, sizeof(long long), 1, f) == 1
+         && fread(&photo.frame, sizeof(int), 1, f) == 1
+         && fread(&photo.camera, sizeof(int), 1, f) == 1
+         && fread(&photo.width, sizeof(int), 1, f) == 1
+         && fread(&photo.height, sizeof(int), 1, f) == 1
+         && fread(&channels, sizeof(int), 1, f) == 1
+         && fread(photo.vehicleToWorld, sizeof(double), 16, f) == 16
+         && fread(&photo.poseTimestamp, sizeof(double), 1, f) == 1
+         && fread(&photo.shutter, sizeof(double), 1, f) == 1
+         && fread(&photo.triggerTime, sizeof(double), 1, f) == 1
+         && fread(&photo.readoutDoneTime, sizeof(double), 1, f) == 1;
+  if (!ok) return waymoFail(f, path, "could not read the header");
+  if (memcmp(magic, "PWPHOTO1", 8) != 0)
+    return waymoFail(f, path, "does not start with PWPHOTO1, so it is not a photo file");
+  if (photo.width <= 0 || photo.height <= 0 || photo.width > 100000 || photo.height > 100000 || channels != 3) {
+    snprintf(why, sizeof why, "impossible size in the header: %d x %d, %d channels (must be 3)",
+             photo.width, photo.height, channels);
+    return waymoFail(f, path, why);
+  }
+  long long count = (long long)photo.width * photo.height * 3;
+  if (size != headerBytes + count) {
+    snprintf(why, sizeof why, "file is %lld bytes, but %d x %d x 3 needs exactly %lld",
+             size, photo.width, photo.height, headerBytes + count);
+    return waymoFail(f, path, why);
+  }
+  photo.rgb.resize((size_t)count);
+  if (fread(photo.rgb.data(), 1, (size_t)count, f) != (size_t)count)
+    return waymoFail(f, path, "could not read all the pixels");
+  fclose(f);
+  return true;
+}
+
+// Read one Waymo pixel file (range/frameFFFF_laserL_campix.bin).
+// In:  the path.
+// Out: pixels, numbers as stored; false (after printing why) if the file is
+//      missing, is not a pixel file, C is not 6, or it is not exactly as long
+//      as its header says.
+inline bool readWaymoCameraPixels(const char* path, WaymoCameraPixels& pixels) {
+  const long long headerBytes = 36;
+  char why[200];
+
+  FILE* f = fopen(path, "rb");
+  if (!f) return waymoFail(f, path, "cannot open the file");
+  long long size = waymoFileSize(f);
+  if (size < headerBytes) {
+    snprintf(why, sizeof why, "file is %lld bytes, shorter than the %lld-byte header", size, headerBytes);
+    return waymoFail(f, path, why);
+  }
+  char magic[8];
+  bool ok = fread(magic, 1, 8, f) == 8
+         && fread(&pixels.timestamp, sizeof(long long), 1, f) == 1
+         && fread(&pixels.frame, sizeof(int), 1, f) == 1
+         && fread(&pixels.laser, sizeof(int), 1, f) == 1
+         && fread(&pixels.H, sizeof(int), 1, f) == 1
+         && fread(&pixels.W, sizeof(int), 1, f) == 1
+         && fread(&pixels.C, sizeof(int), 1, f) == 1;
+  if (!ok) return waymoFail(f, path, "could not read the header");
+  if (memcmp(magic, "PWCAMPX1", 8) != 0)
+    return waymoFail(f, path, "does not start with PWCAMPX1, so it is not a camera pixel file");
+  if (pixels.H <= 0 || pixels.W <= 0 || pixels.H > 100000 || pixels.W > 100000 || pixels.C != 6) {
+    snprintf(why, sizeof why, "impossible size in the header: H %d, W %d, C %d (C must be 6)", pixels.H, pixels.W, pixels.C);
+    return waymoFail(f, path, why);
+  }
+  long long count = (long long)pixels.H * pixels.W * pixels.C;
+  if (size != headerBytes + count * (long long)sizeof(float)) {
+    snprintf(why, sizeof why, "file is %lld bytes, but H %d x W %d x 6 needs exactly %lld",
+             size, pixels.H, pixels.W, headerBytes + count * (long long)sizeof(float));
+    return waymoFail(f, path, why);
+  }
+  pixels.values.resize((size_t)count);
+  if (fread(pixels.values.data(), sizeof(float), (size_t)count, f) != (size_t)count)
+    return waymoFail(f, path, "could not read all the values");
   fclose(f);
   return true;
 }

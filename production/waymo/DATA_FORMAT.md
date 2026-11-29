@@ -225,14 +225,41 @@ Waymo axes.
 | `[LiDARBoxComponent].speed.x/y/z`, `acceleration.x/y/z` | double | not converted |
 | `[LiDARBoxComponent].difficulty_level.detection/tracking` | int8 | not converted |
 
+### Tables `camera_image`, `camera_calibration`, `lidar_camera_projection`
+
+Printed 2026-11-28 by `inspect_segment.py` and Claude's throwaway Python **[data]**.
+
+`camera_image`: 343.1 MB, 995 rows (199 frames x cameras 1 to 5), the same
+timestamps as `vehicle_pose`.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `key.camera_name` | int8 | 1 front, 2 front-left, 3 front-right, 4 left, 5 right (from the extrinsics' looking directions **[data]**). No rear camera |
+| `[CameraImageComponent].image` | binary | the photo, JPEG; decodes to RGB, 1920 x 1280 (cameras 1-3) or 1920 x 886 (4-5) |
+| `[CameraImageComponent].pose.transform` | 16 x double | vehicle -> world at the photo. 0 to 0.057 m from the frame's pose at 1.9 m/s; equal when the car is still |
+| `[CameraImageComponent].pose_timestamp` | double | seconds; 21-72 ms after the frame time |
+| `[CameraImageComponent].rolling_shutter_params.shutter`, `camera_trigger_time`, `camera_readout_done_time` | double | seconds. Trigger 0-50 ms after the frame time (camera 4 first, 5 last); readout about 51 ms; shutter 7-8 ms |
+| `[CameraImageComponent].velocity.*` | float / double | not converted |
+
+`camera_calibration`: 5 rows, no timestamp.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `[CameraCalibrationComponent].intrinsic.f_u`, `f_v`, `c_u`, `c_v` | double | pixels. f 2050-2063; c_u 955-985; c_v 631-650 (1-3), 241-243 (4-5) |
+| `[CameraCalibrationComponent].intrinsic.k1`, `k2`, `p1`, `p2`, `k3` | double | lens distortion; k1 about 0.04, k2 about -0.33, k3 0 |
+| `[CameraCalibrationComponent].extrinsic.transform` | 16 x double | camera -> vehicle, row by row. Camera frame: x = looking direction, y left, z up (det 1). Front camera at (1.539, -0.024, 2.116) |
+| `[CameraCalibrationComponent].width`, `height` | int32 | photo size |
+| `[CameraCalibrationComponent].rolling_shutter_direction` | int8 | 2 for all five |
+
+`lidar_camera_projection`: 76.9 MB, 995 rows (199 frames x lasers 1 to 5).
+Per laser the same shape as its range image with 6 numbers per box: camera,
+x, y, second camera, x, y. Camera 0 means none. x and y are pixels, whole
+numbers only. Frame 0, laser 1: 97661 of 149796 returns have a first
+camera, 8472 a second; no box without a return has a camera.
+
 ### Tables for later (not converted yet)
 
-Columns were printed from the real files; the contents were not read.
-
-| Table | What it is | Checked |
-| --- | --- | --- |
-| `camera_image` | JPEG bytes per (frame, camera), with the camera's pose and shutter timing. 5 cameras, 343 MB. | **[data]** |
-| `camera_calibration` | per camera: `f_u`, `f_v`, `c_u`, `c_v`, distortion `k1 k2 p1 p2 k3`, a 4x4 extrinsic, width, height. | **[data]** |
+None of the tables checked so far.
 
 ### Not in this file, on purpose
 
@@ -250,11 +277,13 @@ above:
 python waymo/convert.py --input <folder> --segment <id> --out <dir>
 ```
 
-`<folder>` holds `lidar/`, `lidar_calibration/`, `lidar_pose/`, `lidar_box/`
-and `vehicle_pose/`. It can be a local folder, `gs://...` or `s3://...`.
+`<folder>` holds `lidar/`, `lidar_calibration/`, `lidar_pose/`, `lidar_box/`,
+`camera_image/`, `camera_calibration/`, `lidar_camera_projection/` and
+`vehicle_pose/`. It can be a local folder, `gs://...` or `s3://...`.
 
 Add `--frames N` to write range images and per-box poses for the first N frames only (frame
-numbers 0 to N - 1). `calibration.bin`, `poses.bin` and `boxes.bin` are
+numbers 0 to N - 1); the same for Waymo's pixels and the photos.
+`calibration.bin`, `poses.bin`, `boxes.bin` and `camera_calibration.bin` are
 always written whole. Two frames are 20.8 MB and take a few seconds.
 
 The full output for the checked segment is 2.88 GB in 1196 files (18.6 s
@@ -264,6 +293,7 @@ from local Parquet):
 <out>/calibration.bin
 <out>/poses.bin
 <out>/boxes.bin
+<out>/camera_calibration.bin
 <out>/range/frame0000_laser1.bin
 <out>/range/frame0000_laser2.bin
 ...
@@ -271,11 +301,18 @@ from local Parquet):
 <out>/range/frame0000_laser1_pose.bin
 ...
 <out>/range/frame0198_laser1_pose.bin
+<out>/range/frame0000_laser1_campix.bin
+...
+<out>/camera/frame0000_camera1.bin
+...
+<out>/camera/frame0198_camera5.bin
 ```
 
-Rules for all five kinds of file:
+Rules for all eight kinds of file:
 
-- **Nothing is changed.** Every number is the one in the Parquet file: Waymo's
+- **Nothing is changed**, except that photos are decoded from JPEG to RGB
+  (by PIL 13.0.0; another decoder may give slightly different pixels).
+  Every number is the one in the Parquet file: Waymo's
   order, Waymo's axes, metres and radians. Checked on 2026-11-24: all 995
   range images, 5 calibrations and 199 poses read back equal to the source.
 - **Byte order** is little-endian, the native order on x86 and ARM. `int` is 4
@@ -390,12 +427,56 @@ Each box takes 92 + L bytes. The checked segment gives 2,124,174 bytes
 (L = 22 for every id). Checked on 2026-11-28: all 18633 rows read back by
 `readWaymoBoxes` equal to the Parquet file, in (frame, id) order.
 
+### `camera_calibration.bin`: every camera
+
+| Bytes | Type | Field |
+| --- | --- | --- |
+| 8 | char[8] | the letters `PWCAMCA1` |
+| 4 | int | number of cameras (5) |
+
+Then, for each camera, smallest name first (216 bytes each):
+
+| Bytes | Type | Field |
+| --- | --- | --- |
+| 4 | int | camera name |
+| 4 | int | width |
+| 4 | int | height |
+| 4 | int | rolling shutter direction |
+| 9 * 8 | double | f_u, f_v, c_u, c_v, k1, k2, p1, p2, k3 |
+| 16 * 8 | double | the extrinsic, camera -> vehicle, row by row |
+
+### `camera/frameFFFF_cameraC.bin`: one decoded photo
+
+| Bytes | Type | Field |
+| --- | --- | --- |
+| 8 | char[8] | the letters `PWPHOTO1` |
+| 8 | long long | the frame's timestamp in microseconds |
+| 4 | int | frame number |
+| 4 | int | camera name |
+| 4 | int | width |
+| 4 | int | height |
+| 4 | int | channels (3) |
+| 16 * 8 | double | `pose.transform` (vehicle -> world at the photo), row by row |
+| 4 * 8 | double | `pose_timestamp`, `shutter`, `camera_trigger_time`, `camera_readout_done_time` (seconds) |
+| width * height * 3 | unsigned char | the pixels: row by row from the top, each red, green, blue |
+
+The header is 196 bytes. File sizes: 7,372,996 bytes (1920 x 1280),
+5,103,556 bytes (1920 x 886); 32.3 MB per frame.
+
+### `range/frameFFFF_laser1_campix.bin`: Waymo's pixel per range-image box
+
+Top laser only. The same 36-byte header as a range file, with the letters
+`PWCAMPX1` and C = 6, then H * W * 6 floats in Waymo's order: number `c` of
+the box at (`row`, `col`) is float `(row * W + col) * 6 + c`, `c`: camera, x,
+y, second camera, x, y. File size: 4,070,436 bytes.
+
 ### Reading the files in C++
 
 `io/waymo/waymofile.h` has one reader per kind of file: `readWaymoRange`,
 `readWaymoCalibration` and `readWaymoPoses`. `production/waymo/waymofile.h`
-also has `readWaymoLidarPose` for the per-box pose files and `readWaymoBoxes`
-for `boxes.bin`. They return the numbers exactly
+also has `readWaymoLidarPose` for the per-box pose files, `readWaymoBoxes`
+for `boxes.bin`, and `readWaymoCameraCalibration`, `readWaymoPhoto` and
+`readWaymoCameraPixels` for the camera files. They return the numbers exactly
 as stored: nothing is reordered, flipped or turned into angles. Each one
 checks the 8 letters, the sizes in the header and the size of the file. On a
 problem it prints one line to stderr naming the file and the reason, and

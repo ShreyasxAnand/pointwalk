@@ -1,8 +1,11 @@
 // Every converted frame of a drive's top laser -> one point cloud in the world frame.
-// Usage: merge_drive <converted folder> <output file> [held-back frame] [--static]
+// Usage: merge_drive <converted folder> <output file> [held-back frame] [--static] [--color]
 // The held-back frame, if given, is left out (for the step 8 check).
 // --static (step 9): drop the dots inside the boxes of objects that move
 // during the drive, per frame, in the vehicle frame, before vehicleToWorld.
+// --color (step 10): colour each frame's dots from that frame's photos, in the
+// vehicle frame, before vehicleToWorld; front camera last. A dot no camera
+// sees keeps its grey.
 // Normally started by run.py --merge. Exits with 1 on any error, after printing it to stderr.
 //
 // World origin: frame 0's vehicle position (poses.bin always has every frame),
@@ -20,24 +23,27 @@
 #include "generic/pointcloud.h"         // writePointCloud
 #include "generic/geometry.h"           // rangeMinReturn, Transform
 #include "generic/range_image.h"        // SensorModel, RangeFrame
-#include "generic/launch.cuh"           // rangeToVehicleGPU, vehicleToWorldGPU, dropInObjectBoxesGPU, CHECK
+#include "generic/launch.cuh"           // rangeToVehicleGPU, vehicleToWorldGPU, dropInObjectBoxesGPU,
+                                        // colorFromPhotosGPU, CHECK
+#include "generic/photo.h"              // Photo
 #include "generic/moving_objects.h"     // movingObjectMinTravel
 #include "adapters/waymo_frame.h"       // loadWaymoSensor, loadWaymoFrame, loadWaymoPoses,
                                         // waymoPositionOf, waymoFrameExists,
-                                        // loadWaymoMovingObjectBoxes
+                                        // loadWaymoMovingObjectBoxes, loadWaymoCameras, loadWaymoPhoto
 #include "adapters/waymo_adapter.h"     // waymoVehicleToWorld
 
 const int laser = 1;   // the top laser: the only one with a beam table
 
 int main(int argc, char** argv) {
-  bool staticScene = false;
-  std::vector<const char*> args;   // everything but --static
+  bool staticScene = false, colorDots = false;
+  std::vector<const char*> args;   // everything but --static and --color
   for (int i = 1; i < argc; i++) {
     if (std::string(argv[i]) == "--static") staticScene = true;
+    else if (std::string(argv[i]) == "--color") colorDots = true;
     else args.push_back(argv[i]);
   }
   if (args.size() != 2 && args.size() != 3) {
-    fprintf(stderr, "usage: %s <converted folder> <output file> [held-back frame] [--static]\n", argv[0]);
+    fprintf(stderr, "usage: %s <converted folder> <output file> [held-back frame] [--static] [--color]\n", argv[0]);
     return 1;
   }
   const std::string folder = args[0];
@@ -74,12 +80,17 @@ int main(int argc, char** argv) {
   int numMoving = 0, numObjects = 0;
   if (staticScene && !loadWaymoMovingObjectBoxes(folder.c_str(), poses, origin, movingObjectMinTravel,
                                                  movingBoxesOfFrame, numMoving, numObjects)) return 1;
+  std::vector<CameraModel> cameras;   // --color only, front camera last
+  std::vector<int> cameraNames;
+  if (colorDots && !loadWaymoCameras(folder.c_str(), cameras, cameraNames)) return 1;
 
   // ---- 2. Every converted frame: range image -> vehicle -> world, keep returns ----
   std::vector<Point> pts;
   std::vector<Color> colors;
   int merged = 0, missing = 0;
   long long dropped = 0;   // --static: returns dropped inside moving objects' boxes
+  double photoMs = 0, colorMs = 0;   // --color: reading photos; colouring on the GPU
+  std::vector<Photo> photos;
   RangeFrame rangeFrame;
   std::vector<Point> vehiclePoints, worldPoints;
   std::vector<Transform> vehicleToWorldOfBox;
@@ -97,6 +108,16 @@ int main(int argc, char** argv) {
       if (!dropInObjectBoxesGPU(vehiclePoints, movingBoxesOfFrame[frame], objectBoxMargin, rangeFrame.ranges)) return 1;
       for (float r : rangeFrame.ranges) after += r > rangeMinReturn;
       dropped += before - after;
+    }
+    if (colorDots) {
+      const auto t0 = std::chrono::steady_clock::now();
+      photos.resize(cameras.size());
+      for (size_t k = 0; k < cameras.size(); k++)
+        if (!loadWaymoPhoto(folder.c_str(), frame, cameraNames[k], photos[k])) return 1;
+      const auto t1 = std::chrono::steady_clock::now();
+      if (!colorFromPhotosGPU(vehiclePoints, rangeFrame.ranges, cameras, photos, rangeFrame.colors)) return 1;
+      photoMs += std::chrono::duration<double, std::milli>(t1 - t0).count();
+      colorMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
     }
 
     Transform vehicleToWorld;
@@ -133,6 +154,11 @@ int main(int argc, char** argv) {
   if (staticScene)
     printf("static: %d of %d objects move (travel > %.2f m); %lld dots dropped in their boxes (margin %.2f m)\n",
            numMoving, numObjects, movingObjectMinTravel, dropped, objectBoxMargin);
+  if (colorDots) {
+    printf("color: %zu cameras, order", cameras.size());
+    for (int n : cameraNames) printf(" %d", n);
+    printf("; %.0f ms reading photos, %.0f ms colouring (both inside the merge time)\n", photoMs, colorMs);
+  }
   printf("time: %.0f ms to merge, %.0f ms with writing -> saved %s\n", mergeMs, totalMs, outPath.c_str());
   return 0;
 }

@@ -3,14 +3,15 @@
 
 // Waymo adapter: one laser's raw calibration -> tilts, turns and the mount for
 // geometry.h; a frame's raw pose -> vehicleToWorld; a labelled box -> an
-// ObjectBox. The only code that knows Waymo's conventions.
+// ObjectBox; a camera's calibration -> a CameraModel. The only code that knows
+// Waymo's conventions.
 // Waymo axes: x forward, y left, z up. Raw file layout: waymo/DATA_FORMAT.md.
 
 #include <cmath>       // atan2, cos, sin
 #include <cstdio>      // fprintf
 #include <vector>
-#include "../waymo/waymofile.h"       // WaymoLaserCalibration, WaymoPose, WaymoBox
-#include "../generic/geometry.h"     // Transform, ObjectBox, invertTransform
+#include "../waymo/waymofile.h"       // WaymoLaserCalibration, WaymoPose, WaymoBox, WaymoCameraCalibration
+#include "../generic/geometry.h"     // Transform, ObjectBox, CameraModel, invertTransform
 
 // The tilt of each row.
 // In:  the laser's calibration, the number of rows.
@@ -162,6 +163,35 @@ inline void waymoBoxToObjectBox(const WaymoBox& box, int object, ObjectBox& out)
   out.halfSize[0] = static_cast<float>(box.size[1] / 2);   // width
   out.halfSize[1] = static_cast<float>(box.size[2] / 2);   // height
   out.halfSize[2] = static_cast<float>(box.size[0] / 2);   // length
+}
+
+// ===== Step 10: colour each dot from the camera photos =====
+
+// One camera's calibration -> a CameraModel.
+// In:  cal: f_u, f_v, c_u, c_v (pixels), width, height, extrinsic (4x4 row by
+//      row, camera -> vehicle, Waymo axes on both sides).
+// Out: camera.
+// Waymo's camera frame has Waymo's vehicle axes: x = looking direction, y left,
+// z up (data: the extrinsic's columns, det 1). So waymoMatrixToTransform maps
+// both sides at once:
+//   Pointwalk x (right) = -Waymo y,  y (down) = -Waymo z,  z (forward) = Waymo x.
+// Waymo's pinhole, no distortion (from memory; the pixel check tests it):
+//   u = c_u - f_u * yW / xW,   v = c_v - f_v * zW / xW
+// With yW = -x, zW = -y, xW = z (Pointwalk camera frame):
+//   u = c_u + f_u * x / z,     v = c_v + f_v * y / z
+// -> fx = f_u, fy = f_v, cx = c_u, cy = c_v: no sign change.
+// k1 k2 p1 p2 k3: not used in version 1.
+inline void waymoCameraModel(const WaymoCameraCalibration& cal, CameraModel& camera)
+{
+  Transform cameraToVehicle;
+  waymoMatrixToTransform(cal.extrinsic, cameraToVehicle);
+  invertTransform(cameraToVehicle, camera.vehicleToCamera);
+  camera.width = cal.width;
+  camera.height = cal.height;
+  camera.fx = static_cast<float>(cal.f_u);
+  camera.fy = static_cast<float>(cal.f_v);
+  camera.cx = static_cast<float>(cal.c_u);
+  camera.cy = static_cast<float>(cal.c_v);
 }
 
 #endif

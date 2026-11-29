@@ -7,6 +7,9 @@ The dataset is a folder of table folders, one Parquet file per segment:
     <input>/lidar_calibration/<segment>.parquet
     <input>/lidar_pose/<segment>.parquet
     <input>/lidar_box/<segment>.parquet
+    <input>/camera_image/<segment>.parquet
+    <input>/camera_calibration/<segment>.parquet
+    <input>/lidar_camera_projection/<segment>.parquet
     <input>/vehicle_pose/<segment>.parquet
 
 <input> can be a local folder, gs://bucket/folder or s3://bucket/folder.
@@ -50,6 +53,28 @@ BOX_TYPE = "[LiDARBoxComponent].type"                               # int8: 1 ve
 BOX_NUM_POINTS = "[LiDARBoxComponent].num_lidar_points_in_box"      # int64
 BOX_NUM_TOP_POINTS = "[LiDARBoxComponent].num_top_lidar_points_in_box"   # int64
 
+# camera_image: one row per (frame, camera). JPEG bytes and when / where the photo was taken.
+KEY_CAMERA = "key.camera_name"                                          # int8, 1 to 5
+CAMERA_IMAGE = "[CameraImageComponent].image"                           # JPEG bytes
+CAMERA_POSE = "[CameraImageComponent].pose.transform"                   # 16 doubles, vehicle -> world at the photo
+CAMERA_TIMES = ["[CameraImageComponent].pose_timestamp",                # seconds, doubles
+                "[CameraImageComponent].rolling_shutter_params.shutter",
+                "[CameraImageComponent].rolling_shutter_params.camera_trigger_time",
+                "[CameraImageComponent].rolling_shutter_params.camera_readout_done_time"]
+
+# camera_calibration: one row per camera, no timestamp.
+CAMCAL_INTRINSIC = [f"[CameraCalibrationComponent].intrinsic.{k}"
+                    for k in ("f_u", "f_v", "c_u", "c_v", "k1", "k2", "p1", "p2", "k3")]   # doubles
+CAMCAL_EXTRINSIC = "[CameraCalibrationComponent].extrinsic.transform"   # 16 doubles, camera -> vehicle
+CAMCAL_WIDTH = "[CameraCalibrationComponent].width"                     # int32
+CAMCAL_HEIGHT = "[CameraCalibrationComponent].height"                   # int32
+CAMCAL_SHUTTER_DIRECTION = "[CameraCalibrationComponent].rolling_shutter_direction"   # int8
+
+# lidar_camera_projection: one row per (frame, laser). Per range-image box:
+# camera, x, y, second camera, x, y (camera 0: none; x, y in pixels).
+CAMPROJ_VALUES = "[LiDARCameraProjectionComponent].range_image_return1.values"   # flat list of float32
+CAMPROJ_SHAPE = "[LiDARCameraProjectionComponent].range_image_return1.shape"     # [H, W, 6]
+
 
 def open_dataset(input_path):
     """Turn the --input text into (filesystem, folder path).
@@ -75,6 +100,6 @@ def require_table(fs, root, tag, segment):
         raise SystemExit(
             f"Not found: {path}\n"
             f"--input must be the folder that holds lidar/, lidar_calibration/, lidar_pose/, "
-            f"lidar_box/ and vehicle_pose/, and --segment a file name in them without .parquet."
+            f"lidar_box/, camera_image/, camera_calibration/, lidar_camera_projection/ and vehicle_pose/, and --segment a file name in them without .parquet."
         )
     return path

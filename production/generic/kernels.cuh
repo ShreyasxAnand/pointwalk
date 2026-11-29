@@ -4,6 +4,7 @@
 #include "geometry.h"   // panoMinDistance, sensorToPano, rangeMinReturn, Transform,
                         // sphericalToSensor, applyTransform
 #include "point.h"      // Point
+#include "color.h"      // Color
 
 // Every CUDA kernel, each with its own comment. Only .cu files include this.
 
@@ -117,6 +118,34 @@ __global__ void dropInObjectBoxesKernel(const Point* vehiclePoints, float* range
       return;
     }
   }
+}
+
+// ===== Step 10: colour each dot from the camera photos =====
+
+// Colour the dots one photo sees.
+// In:  vehiclePoints, ranges, numBoxes (one per range-image box); camera
+//      (vehicleToCamera, fx, fy, cx, cy, width, height); pixels:
+//      camera.width * camera.height colours, row by row (pixel (col, row) at
+//      row * width + col).
+// Out: colors: a dot with a return, in front of the camera (cameraToPixel),
+//      whose pixel (floor u, floor v) is inside the photo gets that pixel's
+//      colour. Every other entry is unchanged. One launch per photo: a later
+//      launch overwrites an earlier one where photos overlap.
+// One thread per dot; each writes only its own slot: no atomics.
+__global__ void colorFromPhotoKernel(const Point* vehiclePoints, const float* ranges, int numBoxes,
+                                     CameraModel camera, const Color* pixels, Color* colors) {
+  const int box = blockIdx.x * blockDim.x + threadIdx.x;
+  if (box >= numBoxes) return;
+  if (ranges[box] <= rangeMinReturn) return;
+  const Point vehiclePoint = vehiclePoints[box];
+  float xc, yc, zc;
+  applyTransform(vehiclePoint.x, vehiclePoint.y, vehiclePoint.z, camera.vehicleToCamera, xc, yc, zc);
+  float u, v;
+  if (!cameraToPixel(xc, yc, zc, camera, u, v)) return;
+  if (u < 0 || u >= camera.width || v < 0 || v >= camera.height) return;
+  const int col = static_cast<int>(u);
+  const int row = static_cast<int>(v);
+  colors[box] = pixels[row * camera.width + col];
 }
 
 #endif

@@ -5,8 +5,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
-#include "geometry.h"        // Transform, ObjectBox
-#include "kernels.cuh"       // rangeToVehicleKernel, vehicleToWorldKernel, dropInObjectBoxesKernel
+#include "color.h"           // Color
+#include "geometry.h"        // Transform, ObjectBox, CameraModel
+#include "kernels.cuh"       // rangeToVehicleKernel, vehicleToWorldKernel, dropInObjectBoxesKernel,
+                             // colorFromPhotoKernel
+#include "photo.h"           // Photo
 #include "point.h"           // Point
 #include "range_image.h"     // SensorModel, RangeFrame
 
@@ -230,6 +233,82 @@ inline bool dropInObjectBoxesGPU(const std::vector<Point>& vehiclePoints,
   cudaFree(d_vehiclePoints);
   cudaFree(d_ranges);
   cudaFree(d_objectBoxes);
+  return true;
+}
+
+// ===== Step 10: colour each dot from the camera photos =====
+
+// Colour one frame's dots from its photos, on the GPU: one launch per camera,
+// in the order given (a later camera wins where photos overlap).
+// In:  vehiclePoints (from rangeToVehicleGPU), ranges (which boxes have a
+//      return), all the same length; cameras and photos, one photo per camera,
+//      photos[k] the size cameras[k] says.
+// In/Out: colors, one per dot: a dot a camera sees gets that pixel's colour;
+//      the others keep theirs.
+// Zero cameras: true, nothing is sent to the GPU, colors unchanged.
+// false, with a message, if a size is wrong (checked first, even with zero
+// cameras); colors is then not changed.
+inline bool colorFromPhotosGPU(const std::vector<Point>& vehiclePoints, const std::vector<float>& ranges,
+                               const std::vector<CameraModel>& cameras, const std::vector<Photo>& photos,
+                               std::vector<Color>& colors) {
+  const size_t numBoxes = vehiclePoints.size();
+  if (numBoxes == 0 || numBoxes > static_cast<size_t>(INT_MAX)) {
+    fprintf(stderr, "colorFromPhotosGPU: %zu dots, must be 1 to %d\n", numBoxes, INT_MAX);
+    return false;
+  }
+  if (ranges.size() != numBoxes || colors.size() != numBoxes) {
+    fprintf(stderr, "colorFromPhotosGPU: %zu dots but %zu ranges and %zu colours\n",
+            numBoxes, ranges.size(), colors.size());
+    return false;
+  }
+  if (photos.size() != cameras.size()) {
+    fprintf(stderr, "colorFromPhotosGPU: %zu cameras but %zu photos\n", cameras.size(), photos.size());
+    return false;
+  }
+  for (size_t k = 0; k < cameras.size(); k++) {
+    const CameraModel& c = cameras[k];
+    const Photo& p = photos[k];
+    if (c.width <= 0 || c.height <= 0 || p.width != c.width || p.height != c.height ||
+        p.pixels.size() != static_cast<size_t>(c.width) * c.height) {
+      fprintf(stderr, "colorFromPhotosGPU: camera %zu is %d x %d, its photo %d x %d with %zu pixels\n",
+              k, c.width, c.height, p.width, p.height, p.pixels.size());
+      return false;
+    }
+  }
+  if (cameras.empty()) return true;   // nothing to colour with: no launch
+
+  size_t largest = 0;   // pixels in the largest photo: one buffer serves every camera
+  for (const Photo& p : photos) largest = p.pixels.size() > largest ? p.pixels.size() : largest;
+
+  Point* d_vehiclePoints;
+  float* d_ranges;
+  Color* d_colors;
+  Color* d_pixels;
+  CHECK(cudaMalloc(&d_vehiclePoints, numBoxes * sizeof(Point)));
+  CHECK(cudaMalloc(&d_ranges, numBoxes * sizeof(float)));
+  CHECK(cudaMalloc(&d_colors, numBoxes * sizeof(Color)));
+  CHECK(cudaMalloc(&d_pixels, largest * sizeof(Color)));
+  CHECK(cudaMemcpy(d_vehiclePoints, vehiclePoints.data(), numBoxes * sizeof(Point), cudaMemcpyHostToDevice));
+  CHECK(cudaMemcpy(d_ranges, ranges.data(), numBoxes * sizeof(float), cudaMemcpyHostToDevice));
+  CHECK(cudaMemcpy(d_colors, colors.data(), numBoxes * sizeof(Color), cudaMemcpyHostToDevice));
+
+  const int threads = 256;
+  const int blocks = static_cast<int>((numBoxes + threads - 1) / threads);   // round up to cover every dot
+  for (size_t k = 0; k < cameras.size(); k++) {
+    // cudaMemcpy waits for the previous launch, so the buffer is free to reuse.
+    CHECK(cudaMemcpy(d_pixels, photos[k].pixels.data(), photos[k].pixels.size() * sizeof(Color),
+                     cudaMemcpyHostToDevice));
+    colorFromPhotoKernel<<<blocks, threads>>>(d_vehiclePoints, d_ranges, static_cast<int>(numBoxes),
+                                              cameras[k], d_pixels, d_colors);
+    CHECK(cudaGetLastError());
+  }
+  CHECK(cudaDeviceSynchronize());
+
+  CHECK(cudaMemcpy(colors.data(), d_colors, numBoxes * sizeof(Color), cudaMemcpyDeviceToHost));
+  cudaFree(d_vehiclePoints);
+  cudaFree(d_ranges);
+  cudaFree(d_colors);
+  cudaFree(d_pixels);
   return true;
 }
 

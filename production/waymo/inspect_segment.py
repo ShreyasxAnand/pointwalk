@@ -22,7 +22,7 @@ import pyarrow.parquet as pq
 import wod_tables as wod
 
 NEEDED = ["lidar_calibration", "vehicle_pose", "lidar"]
-LATER = ["lidar_pose", "lidar_box", "camera_image", "camera_calibration"]
+LATER = ["lidar_pose", "lidar_box", "camera_image", "camera_calibration", "lidar_camera_projection"]
 
 
 def print_columns(fs, root, tag, segment):

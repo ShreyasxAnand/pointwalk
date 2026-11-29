@@ -10,6 +10,8 @@
     python production/run.py <segment> --merge --static       step 9: without moving objects
     python production/run.py <segment> --check 20 --against 21 --static
     python production/run.py <segment> --count-check          step 9: dots in Waymo's boxes
+    python production/run.py <segment> --merge --static --color   step 10: colours from the photos
+    python production/run.py <segment> --pixel-check 150      step 10: our pixel vs Waymo's
 
 data/<segment>/ must already hold step 1's output (production/waymo/convert.py).
 This never downloads anything. The point cloud goes to
@@ -18,6 +20,7 @@ in the vehicle frame. --merge writes output/<segment>/<segment>_world.bin
 (or <segment>_world_hold0050.bin with --hold 50), the top laser's frames in
 the world frame, origin at frame 0's vehicle position. --static drops the dots
 inside the boxes of objects that move (output: <segment>_world_static.bin).
+--color colours the dots from the camera photos (_color added to the name).
 
 To look at a result, from the repo root (VS Code forwards the port; open
 http://localhost:8000 on the Mac):
@@ -91,6 +94,9 @@ def main():
     parser.add_argument("--against", type=int, metavar="K", help="with --check: the other frame")
     parser.add_argument("--static", action="store_true",
                         help="with --merge or --check: drop the dots inside moving objects' boxes")
+    parser.add_argument("--color", action="store_true", help="with --merge: colour the dots from the camera photos")
+    parser.add_argument("--pixel-check", type=int, metavar="F",
+                        help="step 10 check: frame F, our pixel for each dot vs Waymo's")
     parser.add_argument("--count-check", action="store_true",
                         help="step 9 check: our dots in each Waymo box vs Waymo's count")
     args = parser.parse_args()
@@ -98,6 +104,8 @@ def main():
         sys.exit("--hold goes with --merge")
     if args.static and not (args.merge or args.check is not None):
         sys.exit("--static goes with --merge or --check")
+    if args.color and not args.merge:
+        sys.exit("--color goes with --merge")
 
     if args.segment is None:
         list_segments()
@@ -110,6 +118,11 @@ def main():
 
     if (args.check is None) != (args.against is None):
         sys.exit("--check and --against go together")
+    if args.pixel_check is not None:
+        cmd = [build("check_camera_pixels"), folder, str(args.pixel_check)]
+        print("$ " + " ".join(cmd), flush=True)
+        return subprocess.run(cmd).returncode
+
     if args.count_check:
         cmd = [build("check_points_in_boxes"), folder]
         print("$ " + " ".join(cmd), flush=True)
@@ -123,10 +136,11 @@ def main():
 
     if args.merge:
         program = build("merge_drive")
-        name = (f"{args.segment}_world" + ("_static" if args.static else "") +
+        name = (f"{args.segment}_world" + ("_static" if args.static else "") + ("_color" if args.color else "") +
                 ("" if args.hold is None else f"_hold{args.hold:04d}") + ".bin")
         out = os.path.join(OUTPUT, args.segment, name)
-        cmd = [program, folder, out] + ([] if args.hold is None else [str(args.hold)]) + static
+        cmd = ([program, folder, out] + ([] if args.hold is None else [str(args.hold)]) + static +
+               (["--color"] if args.color else []))
         print("$ " + " ".join(cmd), flush=True)
         return subprocess.run(cmd).returncode
 
