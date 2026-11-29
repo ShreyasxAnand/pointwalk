@@ -44,6 +44,24 @@ python production/run.py <segment> --merge --static
 python production/run.py <segment> --check F --against K --static
 python production/run.py <segment> --count-check
 
+# Step 10: colour from the photos; the pixel check (step 11: --distort puts our
+# pixel through the lens distortion first)
+python production/run.py <segment> --merge --static --color
+python production/run.py <segment> --pixel-check 150 [--distort]
+
+# Step 11: trainer input (gsplat, COLMAP layout) and the export check, then train.
+# --seen also writes <cloud>_seen.bin (1 byte per dot); --export needs it.
+# The trainer runs in its own env (~/venvs/gsplat312, Python 3.12) from
+# ~/tools/gsplat/examples (gsplat 1.5.3); run it inside tmux (about 30 min).
+python production/run.py <segment> --merge --static --color --seen
+python production/run.py <segment> --export
+source ~/venvs/pointwalk/bin/activate && source ~/venvs/gsplat312/bin/activate
+cd ~/tools/gsplat/examples && python simple_trainer.py default \
+    --data-dir <repo>/production/output/<segment>/gsplat --data-factor 1 \
+    --result-dir <repo>/production/output/<segment>/gsplat_run1 --test-every 8 \
+    --disable-viewer --disable-video
+python simple_viewer.py --ckpt <result dir>/ckpts/ckpt_29999_rank0.pt --port 8080
+
 # Look at a result (from the repo root; VS Code forwards the port,
 # open http://localhost:8000 on the Mac)
 tools/nvcc.sh src/viewer.cu -o build/viewer

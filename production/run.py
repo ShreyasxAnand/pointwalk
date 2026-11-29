@@ -11,7 +11,12 @@
     python production/run.py <segment> --check 20 --against 21 --static
     python production/run.py <segment> --count-check          step 9: dots in Waymo's boxes
     python production/run.py <segment> --merge --static --color   step 10: colours from the photos
+    python production/run.py <segment> --merge --static --color --seen   step 11: also the seen file
+    python production/run.py <segment> --export               step 11: trainer input + export check
+    any of the above with --no-compensation: dots without motion compensation (as before 2026-11-29)
+    python production/run.py <segment> --export --cell 0.05 [--depth]   run 1b / 1c inputs
     python production/run.py <segment> --pixel-check 150      step 10: our pixel vs Waymo's
+    python production/run.py <segment> --pixel-check 150 --distort   step 11: same, through the lens distortion
 
 data/<segment>/ must already hold step 1's output (production/waymo/convert.py).
 This never downloads anything. The point cloud goes to
@@ -43,6 +48,7 @@ DATA = os.path.join(HERE, "data")
 OUTPUT = os.path.join(HERE, "output")
 BUILD = os.path.join(HERE, "build")
 NVCC = os.path.join(os.path.dirname(HERE), "tools", "nvcc.sh")   # every nvcc flag lives there
+GSPLAT_PYTHON = os.path.expanduser("~/venvs/gsplat312/bin/python")   # step 11: numpy 1.x, OpenCV, pycolmap
 
 
 def frames_of(segment):
@@ -95,8 +101,24 @@ def main():
     parser.add_argument("--static", action="store_true",
                         help="with --merge or --check: drop the dots inside moving objects' boxes")
     parser.add_argument("--color", action="store_true", help="with --merge: colour the dots from the camera photos")
+    parser.add_argument("--seen", action="store_true",
+                        help="with --merge --color: also write <cloud>_seen.bin, 1 byte per dot (step 11)")
+    parser.add_argument("--depth-files", action="store_true",
+                        help="with --seen: also <cloud>_frames.bin and <cloud>_seen_cameras.bin (step 11)")
     parser.add_argument("--pixel-check", type=int, metavar="F",
                         help="step 10 check: frame F, our pixel for each dot vs Waymo's")
+    parser.add_argument("--distort", action="store_true",
+                        help="with --pixel-check: apply the lens distortion to our pixel (step 11)")
+    parser.add_argument("--export", action="store_true",
+                        help="step 11: start points, photos, masks and cameras for the trainer "
+                             "(output/<segment>/gsplat/), then the export check; needs the --seen cloud")
+    parser.add_argument("--cell", type=float, default=0.15,
+                        help="with --export: start-point cell size, metres (default 0.15)")
+    parser.add_argument("--depth", action="store_true",
+                        help="with --export: per-photo lidar points for the trainer's depth loss "
+                             "(needs merge_drive's --frames and --seen-cameras files)")
+    parser.add_argument("--no-compensation", action="store_true",
+                        help="turn motion compensation off (per-dot lidar_pose, photo poses); on by default")
     parser.add_argument("--count-check", action="store_true",
                         help="step 9 check: our dots in each Waymo box vs Waymo's count")
     args = parser.parse_args()
@@ -106,6 +128,12 @@ def main():
         sys.exit("--static goes with --merge or --check")
     if args.color and not args.merge:
         sys.exit("--color goes with --merge")
+    if args.seen and not args.color:
+        sys.exit("--seen goes with --merge --color")
+    if args.depth_files and not args.seen:
+        sys.exit("--depth-files goes with --seen")
+    if args.distort and args.pixel_check is None:
+        sys.exit("--distort goes with --pixel-check")
 
     if args.segment is None:
         list_segments()
@@ -118,19 +146,56 @@ def main():
 
     if (args.check is None) != (args.against is None):
         sys.exit("--check and --against go together")
+    nocomp = ["--no-compensation"] if args.no_compensation else []
     if args.pixel_check is not None:
-        cmd = [build("check_camera_pixels"), folder, str(args.pixel_check)]
+        cmd = ([build("check_camera_pixels"), folder, str(args.pixel_check)] + (["--distort"] if args.distort else []) +
+               nocomp)
         print("$ " + " ".join(cmd), flush=True)
         return subprocess.run(cmd).returncode
 
+    if args.export:
+        out = os.path.join(OUTPUT, args.segment)
+        cloud = os.path.join(out, f"{args.segment}_world_static_color.bin")
+        seen = cloud[:-len(".bin")] + "_seen.bin"
+        if not os.path.exists(seen):
+            sys.exit(f"No {seen}. Run --merge --static --color --seen first.")
+        tag = "" if args.cell == 0.15 else f"_cell{args.cell:g}"
+        start = os.path.join(out, f"{args.segment}_start_points{tag}.bin")
+        export = os.path.join(out, "gsplat" + tag + ("_depth" if args.depth else ""))
+        os.makedirs(export, exist_ok=True)
+        thin = [sys.executable, os.path.join(HERE, "gsplat", "thin_points.py"), cloud, seen, start,
+                "--cell", str(args.cell)]
+        colmap = [GSPLAT_PYTHON, "-I", os.path.join(HERE, "gsplat", "export_colmap.py"), folder, start, export]
+        if args.depth:
+            base = cloud[:-len(".bin")]
+            frames, cams = base + "_frames.bin", base + "_seen_cameras.bin"
+            for f in (frames, cams):
+                if not os.path.exists(f):
+                    sys.exit(f"No {f}. Run --merge --static --color --seen --depth-files first.")
+            tracks = os.path.join(export, "tracks.npz")
+            thin += ["--frames", frames, "--seen-cameras", cams, "--tracks", tracks]
+            colmap += ["--tracks", tracks]
+        steps = [
+            thin,
+            [build("export_cameras"), folder, start, os.path.join(export, "cameras_export.txt")],
+            colmap,
+            [GSPLAT_PYTHON, "-I", os.path.join(HERE, "gsplat", "check_export.py"), export, start],
+        ]
+        for cmd in steps:
+            print("$ " + " ".join(cmd), flush=True)
+            r = subprocess.run(cmd).returncode
+            if r != 0:
+                return r
+        return 0
+
     if args.count_check:
-        cmd = [build("check_points_in_boxes"), folder]
+        cmd = [build("check_points_in_boxes"), folder] + nocomp
         print("$ " + " ".join(cmd), flush=True)
         return subprocess.run(cmd).returncode
 
     static = ["--static"] if args.static else []
     if args.check is not None:
-        cmd = [build("check_held_out"), folder, str(args.check), str(args.against)] + static
+        cmd = [build("check_held_out"), folder, str(args.check), str(args.against)] + static + nocomp
         print("$ " + " ".join(cmd), flush=True)
         return subprocess.run(cmd).returncode
 
@@ -140,7 +205,9 @@ def main():
                 ("" if args.hold is None else f"_hold{args.hold:04d}") + ".bin")
         out = os.path.join(OUTPUT, args.segment, name)
         cmd = ([program, folder, out] + ([] if args.hold is None else [str(args.hold)]) + static +
-               (["--color"] if args.color else []))
+               (["--color"] if args.color else []) + nocomp + (["--seen", out[:-len(".bin")] + "_seen.bin"] if args.seen else []) +
+               (["--frames", out[:-len(".bin")] + "_frames.bin",
+                 "--seen-cameras", out[:-len(".bin")] + "_seen_cameras.bin"] if args.depth_files else []))
         print("$ " + " ".join(cmd), flush=True)
         return subprocess.run(cmd).returncode
 
@@ -149,7 +216,7 @@ def main():
 
     program = build("waymo_to_points")
     out = os.path.join(OUTPUT, args.segment, f"frame{args.frame:04d}_laser{args.laser}_vehicle.bin")
-    cmd = [program, folder, str(args.frame), str(args.laser), out]
+    cmd = [program, folder, str(args.frame), str(args.laser), out] + nocomp
     print("$ " + " ".join(cmd), flush=True)
     return subprocess.run(cmd).returncode
 

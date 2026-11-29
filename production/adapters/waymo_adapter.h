@@ -180,7 +180,7 @@ inline void waymoBoxToObjectBox(const WaymoBox& box, int object, ObjectBox& out)
 // With yW = -x, zW = -y, xW = z (Pointwalk camera frame):
 //   u = c_u + f_u * x / z,     v = c_v + f_v * y / z
 // -> fx = f_u, fy = f_v, cx = c_u, cy = c_v: no sign change.
-// k1 k2 p1 p2 k3: not used in version 1.
+// k1 k2 p1 p2 k3: not used in version 1; waymoLensDistortion (step 11) copies them.
 inline void waymoCameraModel(const WaymoCameraCalibration& cal, CameraModel& camera)
 {
   Transform cameraToVehicle;
@@ -192,6 +192,101 @@ inline void waymoCameraModel(const WaymoCameraCalibration& cal, CameraModel& cam
   camera.fy = static_cast<float>(cal.f_v);
   camera.cx = static_cast<float>(cal.c_u);
   camera.cy = static_cast<float>(cal.c_v);
+}
+
+// Step 11: one camera's lens distortion. Waymo's k1 k2 p1 p2 k3 act on the
+// pinhole coordinates (-yW / xW, -zW / xW), which are (x / z, y / z) in the
+// Pointwalk camera frame, so they are copied unchanged.
+inline void waymoLensDistortion(const WaymoCameraCalibration& cal, LensDistortion& lens)
+{
+  lens.k1 = static_cast<float>(cal.k1);
+  lens.k2 = static_cast<float>(cal.k2);
+  lens.p1 = static_cast<float>(cal.p1);
+  lens.p2 = static_cast<float>(cal.p2);
+  lens.k3 = static_cast<float>(cal.k3);
+}
+
+// ===== Motion compensation (after step 11): per-dot poses, the photo's own pose =====
+
+// Helpers for Waymo 4x4 rigid matrices, row by row, doubles.
+inline void waymoMultiply4(const double A[16], const double B[16], double out[16])
+{
+  double C[16];
+  for (int i = 0; i < 4; i++)
+    for (int j = 0; j < 4; j++)
+      C[4 * i + j] = A[4 * i] * B[j] + A[4 * i + 1] * B[4 + j] + A[4 * i + 2] * B[8 + j] + A[4 * i + 3] * B[12 + j];
+  for (int k = 0; k < 16; k++) out[k] = C[k];
+}
+
+// Inverse of a rigid 4x4: [R^T | -R^T t].
+inline void waymoRigidInverse(const double M[16], double out[16])
+{
+  double C[16];
+  for (int i = 0; i < 3; i++) {
+    for (int j = 0; j < 3; j++) C[4 * i + j] = M[4 * j + i];
+    C[4 * i + 3] = -(M[i] * M[3] + M[4 + i] * M[7] + M[8 + i] * M[11]);
+  }
+  C[12] = 0; C[13] = 0; C[14] = 0; C[15] = 1;
+  for (int k = 0; k < 16; k++) out[k] = C[k];
+}
+
+// One box's lidar_pose (roll, pitch, yaw, x, y, z) -> a Waymo 4x4 vehicle -> world,
+// R = Rz(yaw) Ry(pitch) Rx(roll), the same as waymoVehicleToWorldPerBox, no origin.
+inline void waymoBoxPoseMatrix(const float pose[6], double M[16])
+{
+  const double cr = cos(pose[0]), sr = sin(pose[0]);
+  const double cp = cos(pose[1]), sp = sin(pose[1]);
+  const double cy = cos(pose[2]), sy = sin(pose[2]);
+  M[0] = cy * cp;   M[1] = cy * sp * sr - sy * cr;   M[2]  = cy * sp * cr + sy * sr;   M[3]  = pose[3];
+  M[4] = sy * cp;   M[5] = sy * sp * sr + cy * cr;   M[6]  = sy * sp * cr - cy * sr;   M[7]  = pose[4];
+  M[8] = -sp;       M[9] = cp * sr;                  M[10] = cp * cr;                  M[11] = pose[5];
+  M[12] = 0;        M[13] = 0;                       M[14] = 0;                        M[15] = 1;
+}
+
+// Motion compensation for one range-image box.
+// In:  framePose: the frame's vehicle -> world (Waymo axes, doubles);
+//      boxPose: where the vehicle was when this box was measured (lidar_pose:
+//      roll, pitch, yaw, x, y, z; vehicle -> world, Waymo axes). Six zeros: no return.
+// Out: captureToFrame: vehicle frame at the box's capture time -> vehicle frame at
+//      the frame instant, Pointwalk axes on both sides:
+//      inverse(frame vehicleToWorld) * box vehicleToWorld, all in doubles (the
+//      world shifts, thousands of metres, cancel before anything becomes a float).
+//      Identity for a box with no return.
+inline void waymoCaptureToFrameVehicle(const WaymoPose& framePose, const float boxPose[6],
+                                       Transform& captureToFrame)
+{
+  bool empty = true;
+  for (int i = 0; i < 6; i++) empty = empty && boxPose[i] == 0.0f;
+  if (empty) {
+    for (int i = 0; i < 3; i++) {
+      for (int j = 0; j < 3; j++) captureToFrame.R[i][j] = i == j ? 1.0f : 0.0f;
+      captureToFrame.t[i] = 0.0f;
+    }
+    return;
+  }
+  double D[16], frameInverse[16], M[16];
+  waymoBoxPoseMatrix(boxPose, D);
+  waymoRigidInverse(framePose.vehicleToWorld, frameInverse);
+  waymoMultiply4(frameInverse, D, M);
+  waymoMatrixToTransform(M, captureToFrame);
+}
+
+// The camera transform for one photo, with the photo's own pose.
+// In:  framePose: the frame's vehicle -> world; photoVehicleToWorld: the photo's
+//      pose.transform (vehicle -> world when the photo was taken); extrinsic:
+//      camera -> vehicle (all Waymo axes, 4x4 row by row, doubles).
+// Out: vehicleToCamera: vehicle frame at the frame instant -> camera frame,
+//      Pointwalk axes on both sides: inverse(extrinsic) * inverse(photo pose) *
+//      frame pose, in doubles. Equal to the mount alone when the two poses are equal.
+inline void waymoFrameVehicleToCamera(const WaymoPose& framePose, const double photoVehicleToWorld[16],
+                                      const double extrinsic[16], Transform& vehicleToCamera)
+{
+  double photoInverse[16], extrinsicInverse[16], A[16], M[16];
+  waymoRigidInverse(photoVehicleToWorld, photoInverse);
+  waymoRigidInverse(extrinsic, extrinsicInverse);
+  waymoMultiply4(photoInverse, framePose.vehicleToWorld, A);
+  waymoMultiply4(extrinsicInverse, A, M);
+  waymoMatrixToTransform(M, vehicleToCamera);
 }
 
 #endif

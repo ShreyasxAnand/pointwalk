@@ -20,7 +20,7 @@
 #include "generic/point.h"              // Point
 #include "generic/geometry.h"           // ObjectBox, insideObjectBox, rangeMinReturn
 #include "generic/range_image.h"        // SensorModel, RangeFrame
-#include "generic/launch.cuh"           // rangeToVehicleGPU, CHECK
+#include "generic/launch.cuh"           // rangeToVehicleGPU, vehicleToWorldGPU, CHECK
 #include "adapters/waymo_frame.h"       // loadWaymoSensor, loadWaymoFrame, loadWaymoPoses,
                                         // loadWaymoObjectBoxes, waymoFrameExists
 
@@ -56,8 +56,9 @@ ObjectBox mirrorLeftRight(const ObjectBox& box) {
 }
 
 int main(int argc, char** argv) {
-  if (argc != 2) {
-    fprintf(stderr, "usage: %s <converted folder>\n", argv[0]);
+  const bool compensate = !(argc == 3 && std::string(argv[2]) == "--no-compensation");
+  if (argc != 2 && compensate) {
+    fprintf(stderr, "usage: %s <converted folder> [--no-compensation]\n", argv[0]);
     return 1;
   }
   const std::string folder = argv[1];
@@ -78,11 +79,17 @@ int main(int argc, char** argv) {
   long long ours = 0, theirs = 0, mirroredOurs = 0, oursAbove = 0;
   int frames = 0, boxes = 0, smallBoxes = 0;
   RangeFrame rangeFrame;
-  std::vector<Point> vehiclePoints;
+  std::vector<Point> vehiclePoints, compensatedPoints;
+  std::vector<Transform> captureToFrame;
   for (int frame = 0; frame < numFrames; frame++) {
     if (!waymoFrameExists(folder.c_str(), frame, laser)) continue;
     if (!loadWaymoFrame(folder.c_str(), frame, laser, rangeFrame)) return 1;
     if (!rangeToVehicleGPU(sensor, rangeFrame, vehiclePoints)) return 1;
+    if (compensate) {   // capture time -> frame instant (the boxes are at the frame instant)
+      if (!loadWaymoCompensation(folder.c_str(), frame, laser, poses[frame], sensor.H, sensor.W, captureToFrame)) return 1;
+      if (!vehicleToWorldGPU(vehiclePoints, rangeFrame.ranges, captureToFrame, compensatedPoints)) return 1;
+      vehiclePoints.swap(compensatedPoints);
+    }
     frames++;
     for (size_t b = 0; b < boxesOfFrame[frame].size(); b++) {
       const long long label = labelCounts[frame][b];
@@ -117,6 +124,7 @@ int main(int argc, char** argv) {
   const float q25 = quantile(ratios, 0.25f), q75 = quantile(ratios, 0.75f);
   const float mirroredMed = median(mirroredRatios);
   printf("GPU: %s\n", gpu.name);
+  printf("motion compensation: %s\n", compensate ? "on" : "off");
   printf("frames: %d; boxes with >= %lld Waymo points: %d (%d smaller boxes left out)\n",
          frames, minLabelPoints, boxes, smallBoxes);
   printf("dots in those boxes: ours %lld, Waymo's %lld; boxes where ours > Waymo's: %lld\n",

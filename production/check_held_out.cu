@@ -9,6 +9,11 @@
 // keeps the nearest of ~200 frames' dots reads short (step 8 log).
 // --static (step 9): drop the dots inside moving objects' boxes in BOTH
 // frames first, as merge_drive --static does.
+// Motion compensation (default; --no-compensation turns it off): both frames'
+// dots go to their frame instant first (per-dot lidar_pose), as merge_drive
+// does. Frame F's side then compares each compensated dot's distance from F's
+// sensor at the frame instant (not the raw range, which was measured from
+// where the sensor was at that box's capture time). Off: the raw range, as before.
 // Exits with 1 on any error, after printing it to stderr.
 
 #include <algorithm>  // nth_element
@@ -52,14 +57,15 @@ bool parseFrame(const char* text, int& value) {
 }
 
 int main(int argc, char** argv) {
-  bool staticScene = false;
-  std::vector<const char*> args;   // everything but --static
+  bool staticScene = false, compensate = true;
+  std::vector<const char*> args;   // everything but --static and --no-compensation
   for (int i = 1; i < argc; i++) {
     if (std::string(argv[i]) == "--static") staticScene = true;
+    else if (std::string(argv[i]) == "--no-compensation") compensate = false;
     else args.push_back(argv[i]);
   }
   if (args.size() != 3) {
-    fprintf(stderr, "usage: %s <converted folder> <frame F> <other frame K> [--static]\n", argv[0]);
+    fprintf(stderr, "usage: %s <converted folder> <frame F> <other frame K> [--static] [--no-compensation]\n", argv[0]);
     return 1;
   }
   const std::string folder = args[0];
@@ -93,11 +99,20 @@ int main(int argc, char** argv) {
   std::vector<std::vector<ObjectBox>> movingBoxesOfFrame;   // --static only
   int numMoving = 0, numObjects = 0;
   int droppedF = 0, droppedK = 0;
+  std::vector<Point> framePoints;   // F's dots, vehicle frame: for the drop, and (compensation) the distances
+  std::vector<Transform> captureToFrame;
+  std::vector<Point> compensatedPoints;
+  if (staticScene || compensate) {
+    if (!rangeToVehicleGPU(sensor, rangeFrame, framePoints)) return 1;
+  }
+  if (compensate) {
+    if (!loadWaymoCompensation(folder.c_str(), frame, laser, poses[frame], sensor.H, sensor.W, captureToFrame)) return 1;
+    if (!vehicleToWorldGPU(framePoints, rangeFrame.ranges, captureToFrame, compensatedPoints)) return 1;
+    framePoints.swap(compensatedPoints);
+  }
   if (staticScene) {
     if (!loadWaymoMovingObjectBoxes(folder.c_str(), poses, origin, movingObjectMinTravel,
                                     movingBoxesOfFrame, numMoving, numObjects)) return 1;
-    std::vector<Point> framePoints;   // F's dots, vehicle frame: only needed for the drop
-    if (!rangeToVehicleGPU(sensor, rangeFrame, framePoints)) return 1;
     for (float r : rangeFrame.ranges) droppedF += r > rangeMinReturn;
     if (!dropInObjectBoxesGPU(framePoints, movingBoxesOfFrame[frame], objectBoxMargin, rangeFrame.ranges)) return 1;
     for (float r : rangeFrame.ranges) droppedF -= r > rangeMinReturn;
@@ -119,6 +134,11 @@ int main(int argc, char** argv) {
   std::vector<Point> vehiclePoints, worldPoints;
   if (!loadWaymoFrame(folder.c_str(), other, laser, otherFrame)) return 1;
   if (!rangeToVehicleGPU(sensor, otherFrame, vehiclePoints)) return 1;
+  if (compensate) {
+    if (!loadWaymoCompensation(folder.c_str(), other, laser, poses[other], sensor.H, sensor.W, captureToFrame)) return 1;
+    if (!vehicleToWorldGPU(vehiclePoints, otherFrame.ranges, captureToFrame, compensatedPoints)) return 1;
+    vehiclePoints.swap(compensatedPoints);
+  }
   if (staticScene) {
     for (float r : otherFrame.ranges) droppedK += r > rangeMinReturn;
     if (!dropInObjectBoxesGPU(vehiclePoints, movingBoxesOfFrame[other], objectBoxMargin, otherFrame.ranges)) return 1;
@@ -135,6 +155,8 @@ int main(int argc, char** argv) {
   if (!panoDepthGPU(pts, worldToSensor, panoW, panoH, depth)) return 1;
 
   // ---- 3. Each return of the frame: its own range vs the picture's depth ----
+  Transform vehicleToSensor;
+  invertTransform(sensor.mount, vehicleToSensor);
   std::vector<float> gaps;        // |depth - range|, metres
   std::vector<float> signedGaps;  // depth - range: negative means K's surface is nearer
   int returns = 0, emptyBox = 0;
@@ -144,15 +166,23 @@ int main(int argc, char** argv) {
       if (!(range > rangeMinReturn)) continue;
       returns++;
       float xs, ys, zs, u, vv, distance;
-      sphericalToSensor(sensor.tiltOfRow[row], sensor.turnOfColumn[col], range, xs, ys, zs);
-      sensorToPano(xs, ys, zs, panoW, panoH, u, vv, distance);
+      float measured = range;   // what the picture's depth is compared with
+      if (compensate) {         // the compensated dot, seen from F's sensor at the frame instant
+        const Point& p = framePoints[row * sensor.W + col];
+        applyTransform(p.x, p.y, p.z, vehicleToSensor, xs, ys, zs);
+        sensorToPano(xs, ys, zs, panoW, panoH, u, vv, distance);
+        measured = distance;
+      } else {
+        sphericalToSensor(sensor.tiltOfRow[row], sensor.turnOfColumn[col], range, xs, ys, zs);
+        sensorToPano(xs, ys, zs, panoW, panoH, u, vv, distance);
+      }
       int pc = static_cast<int>(u), pr = static_cast<int>(vv);
       if (pc == panoW) pc = 0;           // the same edge rules as panoDepthKernel
       if (pr == panoH) pr = panoH - 1;
       const float d = depth[static_cast<size_t>(pr) * panoW + pc];
       if (d >= panoEmpty) { emptyBox++; continue; }
-      gaps.push_back(fabsf(d - range));
-      signedGaps.push_back(d - range);
+      gaps.push_back(fabsf(d - measured));
+      signedGaps.push_back(d - measured);
     }
   }
   if (gaps.empty()) {
@@ -167,6 +197,7 @@ int main(int argc, char** argv) {
            numMoving, numObjects, droppedF, frame, droppedK, other);
   printf("returns in frame %d: %d; compared: %zu; in a picture box with no dot from frame %d: %d\n",
          frame, returns, gaps.size(), other, emptyBox);
+  printf("motion compensation: %s\n", compensate ? "on" : "off");
   printf("median |difference|: %.2f cm\n", median(gaps) * 100.0f);
   printf("median signed difference (picture - range): %.2f cm\n", median(signedGaps) * 100.0f);
   return 0;

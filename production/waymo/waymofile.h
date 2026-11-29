@@ -462,6 +462,35 @@ inline bool readWaymoCameraCalibration(const char* path, std::vector<WaymoCamera
 // Out: photo, bytes as stored; false (after printing why) if the file is
 //      missing, is not a photo file, has impossible sizes, or is not exactly
 //      as long as its header says.
+// Read only a photo file's header (everything but the pixels; photo.rgb is left empty).
+// Same checks as readWaymoPhoto except the pixel count against the file size.
+inline bool readWaymoPhotoHeader(const char* path, WaymoPhoto& photo) {
+  const long long headerBytes = 8 + 8 + 5 * 4 + 16 * 8 + 4 * 8;   // 196
+  FILE* f = fopen(path, "rb");
+  if (!f) return waymoFail(f, path, "cannot open the file");
+  if (waymoFileSize(f) < headerBytes) return waymoFail(f, path, "shorter than the 196-byte header");
+  char magic[8];
+  int channels = 0;
+  bool ok = fread(magic, 1, 8, f) == 8
+         && fread(&photo.timestamp, sizeof(long long), 1, f) == 1
+         && fread(&photo.frame, sizeof(int), 1, f) == 1
+         && fread(&photo.camera, sizeof(int), 1, f) == 1
+         && fread(&photo.width, sizeof(int), 1, f) == 1
+         && fread(&photo.height, sizeof(int), 1, f) == 1
+         && fread(&channels, sizeof(int), 1, f) == 1
+         && fread(photo.vehicleToWorld, sizeof(double), 16, f) == 16
+         && fread(&photo.poseTimestamp, sizeof(double), 1, f) == 1
+         && fread(&photo.shutter, sizeof(double), 1, f) == 1
+         && fread(&photo.triggerTime, sizeof(double), 1, f) == 1
+         && fread(&photo.readoutDoneTime, sizeof(double), 1, f) == 1;
+  if (!ok) return waymoFail(f, path, "could not read the header");
+  if (memcmp(magic, "PWPHOTO1", 8) != 0)
+    return waymoFail(f, path, "does not start with PWPHOTO1, so it is not a photo file");
+  photo.rgb.clear();
+  fclose(f);
+  return true;
+}
+
 inline bool readWaymoPhoto(const char* path, WaymoPhoto& photo) {
   const long long headerBytes = 8 + 8 + 5 * 4 + 16 * 8 + 4 * 8;   // 196
   char why[200];

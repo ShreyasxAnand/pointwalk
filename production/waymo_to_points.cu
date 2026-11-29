@@ -1,6 +1,9 @@
 // One Waymo range image -> a point cloud in the vehicle frame (pointcloud.h).
-// Usage: waymo_to_points <converted folder> <frame> <laser> <output file>
+// Usage: waymo_to_points <converted folder> <frame> <laser> <output file> [--no-compensation]
 // Laser 1 is the top laser. Normally started by run.py.
+// Motion compensation (laser 1 only: the only laser with per-box poses; default
+// on): each dot goes from the vehicle frame when its box was measured to the
+// vehicle frame at the frame instant (per-dot transform kernel, vehicleToWorldGPU).
 // Exits with 1 on any error, after printing it to stderr.
 
 #include <cerrno>     // errno, ERANGE
@@ -14,15 +17,17 @@
 #include "generic/pointcloud.h"         // writePointCloud
 #include "generic/geometry.h"           // rangeMinReturn
 #include "generic/range_image.h"        // SensorModel, RangeFrame
-#include "generic/launch.cuh"           // rangeToVehicleGPU
-#include "adapters/waymo_frame.h"       // loadWaymoSensor, loadWaymoFrame
+#include "generic/launch.cuh"           // rangeToVehicleGPU, vehicleToWorldGPU
+#include "adapters/waymo_frame.h"       // loadWaymoSensor, loadWaymoFrame, loadWaymoPoses,
+                                        // loadWaymoCompensation
 
 const int firstLaser = 1;   // Waymo's laser names: 1 top, 2 front, 3 side left,
 const int lastLaser = 5;    // 4 side right, 5 rear
 
 int main(int argc, char** argv) {
-  if (argc != 5) {
-    fprintf(stderr, "usage: %s <converted folder> <frame> <laser> <output file>\n", argv[0]);
+  const bool noCompensation = argc == 6 && std::string(argv[5]) == "--no-compensation";
+  if (argc != 5 && !noCompensation) {
+    fprintf(stderr, "usage: %s <converted folder> <frame> <laser> <output file> [--no-compensation]\n", argv[0]);
     return 1;
   }
 
@@ -65,6 +70,21 @@ int main(int argc, char** argv) {
   // ---- 2. Range image -> vehicle-frame dots, on the GPU ----
   std::vector<Point> boxPoints;
   if (!rangeToVehicleGPU(sensor, rangeFrame, boxPoints)) return 1;
+  const bool compensate = !noCompensation && laser == 1;
+  if (compensate) {   // capture time -> frame instant, per dot
+    std::vector<WaymoPose> poses;
+    std::vector<Transform> captureToFrame;
+    std::vector<Point> compensated;
+    if (!loadWaymoPoses(folder.c_str(), poses)) return 1;
+    if (frame >= static_cast<int>(poses.size())) {
+      fprintf(stderr, "frame %d: poses.bin has %zu frames\n", frame, poses.size());
+      return 1;
+    }
+    if (!loadWaymoCompensation(folder.c_str(), frame, laser, poses[frame], sensor.H, sensor.W, captureToFrame)) return 1;
+    if (!vehicleToWorldGPU(boxPoints, rangeFrame.ranges, captureToFrame, compensated)) return 1;
+    boxPoints.swap(compensated);
+  }
+  printf("motion compensation: %s\n", compensate ? "on" : (laser == 1 ? "off" : "off (no per-box poses for this laser)"));
 
   // ---- 3. Drop empty boxes, write (the writer prints its own errors) ----
   const size_t numBoxes = boxPoints.size();

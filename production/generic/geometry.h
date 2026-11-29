@@ -168,4 +168,32 @@ HD inline bool cameraToPixel(float x, float y, float z, const CameraModel& camer
   return true;
 }
 
+// ===== Step 11: lens distortion (for the pixel check and the photo export) =====
+
+// A camera's lens distortion, OpenCV's radial-tangential model:
+// radial k1, k2, k3; tangential p1, p2.
+struct LensDistortion {
+  float k1, k2, p1, p2, k3;
+};
+
+// A pinhole pixel (what cameraToPixel gives) -> where the real lens puts it.
+// In:  u, v: pinhole pixel; the camera (fx, fy, cx, cy) and its lens.
+// Out: ud, vd: the distorted pixel. With x = (u - cx) / fx, y = (v - cy) / fy,
+//      r2 = x^2 + y^2, radial = 1 + k1 r2 + k2 r2^2 + k3 r2^3:
+//        xd = x radial + 2 p1 x y + p2 (r2 + 2 x^2)
+//        yd = y radial + p1 (r2 + 2 y^2) + 2 p2 x y
+//      ud = fx xd + cx, vd = fy yd + cy.
+HD inline void distortPixel(float u, float v, const CameraModel& camera, const LensDistortion& lens,
+                            float& ud, float& vd)
+{
+  const float x = (u - camera.cx) / camera.fx;
+  const float y = (v - camera.cy) / camera.fy;
+  const float r2 = x * x + y * y;
+  const float radial = 1.0f + r2 * (lens.k1 + r2 * (lens.k2 + r2 * lens.k3));
+  const float xd = x * radial + 2.0f * lens.p1 * x * y + lens.p2 * (r2 + 2.0f * x * x);
+  const float yd = y * radial + lens.p1 * (r2 + 2.0f * y * y) + 2.0f * lens.p2 * x * y;
+  ud = camera.fx * xd + camera.cx;
+  vd = camera.fy * yd + camera.cy;
+}
+
 #endif

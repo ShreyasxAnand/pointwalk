@@ -243,6 +243,31 @@ inline bool loadWaymoCameras(const char* folder, std::vector<CameraModel>& camer
   return true;
 }
 
+// Step 11: each camera's lens distortion, in the order of cameraNames (from loadWaymoCameras).
+// Out: lenses[k] for cameraNames[k]; false, with a message, on any problem.
+inline bool loadWaymoLensDistortions(const char* folder, const std::vector<int>& cameraNames,
+                                     std::vector<LensDistortion>& lenses) {
+  char path[1024];
+  snprintf(path, sizeof path, "%s/camera_calibration.bin", folder);
+  std::vector<WaymoCameraCalibration> raw;
+  if (!readWaymoCameraCalibration(path, raw)) return false;
+  std::vector<LensDistortion> out;
+  for (int name : cameraNames) {
+    const WaymoCameraCalibration* found = nullptr;
+    for (const WaymoCameraCalibration& c : raw)
+      if (c.camera == name) found = &c;
+    if (!found) {
+      fprintf(stderr, "%s: no camera %d\n", path, name);
+      return false;
+    }
+    LensDistortion lens;
+    waymoLensDistortion(*found, lens);
+    out.push_back(lens);
+  }
+  lenses.swap(out);
+  return true;
+}
+
 // The path of one converted photo: <folder>/camera/frameFFFF_cameraC.bin.
 inline void waymoPhotoPath(char* path, size_t size, const char* folder, int frame, int camera) {
   snprintf(path, size, "%s/camera/frame%04d_camera%d.bin", folder, frame, camera);
@@ -295,6 +320,64 @@ inline bool loadWaymoReferencePixels(const char* folder, int frame, int laser,
   pixels.swap(out);
   H = raw.H;
   W = raw.W;
+  return true;
+}
+
+// ===== Motion compensation (after step 11) =====
+
+// One frame's motion compensation, one transform per range-image box.
+// In:  the converted folder, the frame, the laser (1: the only one with
+//      per-box poses), the frame's pose, the range image's H and W.
+// Out: captureToFrame[box]: vehicle frame when that box was measured -> vehicle
+//      frame at the frame instant (waymoCaptureToFrameVehicle; identity for a
+//      box with no return). false, with a message, on any problem.
+inline bool loadWaymoCompensation(const char* folder, int frame, int laser, const WaymoPose& framePose,
+                                  int H, int W, std::vector<Transform>& captureToFrame) {
+  char path[1024];
+  snprintf(path, sizeof path, "%s/range/frame%04d_laser%d_pose.bin", folder, frame, laser);
+  WaymoLidarPose pose;
+  if (!readWaymoLidarPose(path, pose)) return false;
+  if (pose.H != H || pose.W != W || pose.C != 6) {
+    fprintf(stderr, "%s: %d x %d x %d, the range image is %d x %d (x 6 needed)\n", path, pose.H, pose.W, pose.C, H, W);
+    return false;
+  }
+  captureToFrame.resize(static_cast<size_t>(H) * W);
+  for (size_t box = 0; box < captureToFrame.size(); box++)
+    waymoCaptureToFrameVehicle(framePose, &pose.values[box * 6], captureToFrame[box]);
+  return true;
+}
+
+// NOT USED since 2026-11-29 (step 10 colours the raw dots with the mount alone,
+// the user's choice: one pose per photo did worse while moving). Kept, tested by
+// test_motion_compensation (waymoFrameVehicleToCamera), for a later
+// rolling-shutter projection.
+// The drive's cameras for one frame, each with its photo's own pose.
+// In:  the converted folder, the frame, cameras and cameraNames from loadWaymoCameras,
+//      the frame's pose.
+// Out: photoCameras: copies of cameras whose vehicleToCamera is
+//      waymoFrameVehicleToCamera(frame pose, photo pose, extrinsic): vehicle at the
+//      frame instant -> camera when the photo was taken. false, with a message, on any problem.
+inline bool loadWaymoPhotoCameras(const char* folder, int frame, const std::vector<CameraModel>& cameras,
+                                  const std::vector<int>& cameraNames, const WaymoPose& framePose,
+                                  std::vector<CameraModel>& photoCameras) {
+  char path[1024];
+  snprintf(path, sizeof path, "%s/camera_calibration.bin", folder);
+  std::vector<WaymoCameraCalibration> cal;
+  if (!readWaymoCameraCalibration(path, cal)) return false;
+  photoCameras = cameras;
+  for (size_t k = 0; k < cameras.size(); k++) {
+    const WaymoCameraCalibration* c = nullptr;
+    for (const WaymoCameraCalibration& one : cal)
+      if (one.camera == cameraNames[k]) c = &one;
+    if (!c) {
+      fprintf(stderr, "%s: no camera %d\n", path, cameraNames[k]);
+      return false;
+    }
+    waymoPhotoPath(path, sizeof path, folder, frame, cameraNames[k]);
+    WaymoPhoto header;
+    if (!readWaymoPhotoHeader(path, header)) return false;
+    waymoFrameVehicleToCamera(framePose, header.vehicleToWorld, c->extrinsic, photoCameras[k].vehicleToCamera);
+  }
   return true;
 }
 
