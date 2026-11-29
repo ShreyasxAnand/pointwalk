@@ -1,13 +1,36 @@
 #ifndef POINTWALK_GENERIC_GEOMETRY_H
 #define POINTWALK_GENERIC_GEOMETRY_H
 
-#include <cmath>          // sinf, cosf
+#include <cmath>          // sinf, cosf, atan2f, sqrtf
 #include "cpu_and_gpu.h"  // HD
 
 // Math shared by the CPU and the GPU: every function is HD.
 // Axes in every frame: +x right, +y down, +z forward. Distances in metres.
 // Angles in radians. Tilt: 0 level, positive down. Turn: 0 straight ahead,
 // positive right. Grids are stored row by row: box (row, col) is at row * W + col.
+
+// ===== Step 4: 360 depth picture =====
+// A picture W boxes wide (column 0 directly behind, turning right, W/2 straight
+// ahead) and H boxes tall (row 0 straight up, H/2 level, row H straight down).
+
+// A dot nearer than this (metres) is left out of the picture: at 0 it has no
+// direction and would hide the real nearest dot. CPU and GPU both use this name.
+const float panoMinDistance = 0.1f;
+
+// A dot seen from the sensor -> where it lands in the 360 picture.
+// In:  the dot in the sensor frame (metres), the picture's W and H in boxes.
+// Out: u, v: column and row as decimals (217.87 is box 217); distance (metres).
+HD inline void sensorToPano(float x, float y, float z, int W, int H,
+                           float& u, float& v, float& distance)
+{
+  const float pi = 3.14159265f;
+
+  u = (atan2f(x, z) + pi) * W / (2 * pi);
+  distance = sqrtf(x * x + y * y + z * z);
+  float horizontalDistance = sqrtf(x * x + z * z);
+  float tilt = atan2f(y, horizontalDistance);   // -pi/2 straight up, 0 level, +pi/2 straight down
+  v = (tilt + pi / 2) * H / pi;
+}
 
 // ===== Step 7: unprojection, range image -> vehicle frame =====
 // Tilts and turns come as lists, one per row and column, because a real
@@ -16,8 +39,9 @@
 // A box whose range is at or below this has no return.
 const float rangeMinReturn = 0.0f;
 
-// The mount: where the sensor sits on the vehicle. Sensor -> vehicle is R * dot + t.
-struct SensorToVehicle {
+// A move from one frame to another: a dot becomes R * dot + t.
+// Variables say which frames: mount (sensor -> vehicle), vehicleToWorld.
+struct Transform {
   float R[3][3];   // rotation
   float t[3];      // translation (metres)
 };
@@ -34,15 +58,38 @@ HD inline void sphericalToSensor(float tilt, float turn, float distance,
   zs = distance * cosf(turn) * cosf(tilt);
 }
 
-// A dot seen from the sensor -> the same dot on the vehicle.
-// In:  the dot in the sensor frame (metres), the mount.
-// Out: the dot in the vehicle frame (metres).
-HD inline void sensorToVehicle(float xs, float ys, float zs, const SensorToVehicle& mount,
-                               float& xv, float& yv, float& zv)
+// A dot in one frame -> the same dot in the next frame.
+// In:  the dot (metres), the transform from its frame to the next.
+// Out: the dot in the next frame (metres).
+HD inline void applyTransform(float x, float y, float z, const Transform& transform,
+                              float& xOut, float& yOut, float& zOut)
 {
-  xv = mount.R[0][0] * xs + mount.R[0][1] * ys + mount.R[0][2] * zs + mount.t[0];
-  yv = mount.R[1][0] * xs + mount.R[1][1] * ys + mount.R[1][2] * zs + mount.t[1];
-  zv = mount.R[2][0] * xs + mount.R[2][1] * ys + mount.R[2][2] * zs + mount.t[2];
+  xOut = transform.R[0][0] * x + transform.R[0][1] * y + transform.R[0][2] * z + transform.t[0];
+  yOut = transform.R[1][0] * x + transform.R[1][1] * y + transform.R[1][2] * z + transform.t[1];
+  zOut = transform.R[2][0] * x + transform.R[2][1] * y + transform.R[2][2] * z + transform.t[2];
+}
+
+// ===== Step 8: merge frames, vehicle frame -> world frame =====
+
+// Two transforms in a row -> one: first aToB, then bToC.
+// In:  aToB, bToC.
+// Out: aToC, so that applyTransform with aToC gives the same dot as aToB then bToC.
+// Example: aToB = R {{0,0,1},{0,1,0},{-1,0,0}} (90 deg right), t (10, 0, 5);
+//          bToC = same R, t (0, -1.5, 0)
+//          -> aToC = R {{-1,0,0},{0,1,0},{0,0,-1}}, t (5, -1.5, -10).
+HD inline void composeTransforms(const Transform& aToB, const Transform& bToC, Transform& aToC)
+{
+  // YOUR BODY
+}
+
+// A transform backwards: aToB -> bToA. R must be a rotation (no stretch).
+// In:  aToB.
+// Out: bToA, so that applying aToB then bToA gives back the dot.
+// Example: R {{0,0,1},{0,1,0},{-1,0,0}}, t (10, 0, 5)
+//          -> R {{0,0,-1},{0,1,0},{1,0,0}}, t (5, 0, -10).
+HD inline void invertTransform(const Transform& aToB, Transform& bToA)
+{
+  // YOUR BODY
 }
 
 #endif

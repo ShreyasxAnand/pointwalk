@@ -3,21 +3,31 @@
     python production/run.py                                  list the segments in data/
     python production/run.py <segment>                        frame 0, top laser
     python production/run.py <segment> --frame 5 --laser 1
+    python production/run.py <segment> --merge                every frame, world frame
+    python production/run.py <segment> --merge --hold 50      every frame but 50
+    python production/run.py <segment> --check 50            step 8 check: merge
+                                                              without 50, compare with 50
 
 data/<segment>/ must already hold step 1's output (production/waymo/convert.py).
 This never downloads anything. The point cloud goes to
 output/<segment>/frameFFFF_laserL_vehicle.bin, a point-cloud file (pointcloud.h),
-in the vehicle frame.
+in the vehicle frame. --merge writes output/<segment>/<segment>_world.bin
+(or <segment>_world_hold0050.bin with --hold 50), the top laser's frames in
+the world frame, origin at frame 0's vehicle position.
 
-Compiles production/waymo_to_points.cu into production/build/ first,
-but only when a source file is newer than the program.
+To look at a result, from the repo root (VS Code forwards the port; open
+http://localhost:8000 on the Mac):
+    tools/nvcc.sh src/viewer.cu -o build/viewer
+    python viewer/server.py --renderer build/viewer --scene <file> --port 8000
+
+Compiles the program into production/build/ first (tools/nvcc.sh holds
+the flags), but only when a source file is newer than the program.
 """
 
 import argparse
 import glob
 import os
 import re
-import shutil
 import subprocess
 import sys
 
@@ -25,14 +35,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
 OUTPUT = os.path.join(HERE, "output")
 BUILD = os.path.join(HERE, "build")
-SOURCE = os.path.join(HERE, "waymo_to_points.cu")
-PROGRAM = os.path.join(BUILD, "waymo_to_points")
-
-# nvcc on this machine comes with the PyTorch env (see CLAUDE.md). Its libraries
-# are in lib/, not lib64/, hence the -L.
-CUDA = "/opt/pytorch/cuda"
-NVCC = shutil.which("nvcc") or os.path.join(CUDA, "bin", "nvcc")
-FLAGS = ["-O2", "-arch=sm_75", "-fmad=false", "-L" + os.path.join(CUDA, "lib")]
+NVCC = os.path.join(os.path.dirname(HERE), "tools", "nvcc.sh")   # every nvcc flag lives there
 
 
 def frames_of(segment):
@@ -57,15 +60,19 @@ def list_segments():
         print(f"{segment}   laser 1: {span}")
 
 
-def build():
-    """Compile waymo_to_points if it is missing or older than any production source."""
-    sources = [SOURCE] + glob.glob(os.path.join(HERE, "*", "*.h")) + glob.glob(os.path.join(HERE, "*", "*.cuh"))
-    if os.path.exists(PROGRAM) and os.path.getmtime(PROGRAM) >= max(map(os.path.getmtime, sources)):
-        return
+def build(name):
+    """Compile production/<name>.cu if the program is missing or older than any production source
+    or the flags. Returns the program's path."""
+    source = os.path.join(HERE, name + ".cu")
+    program = os.path.join(BUILD, name)
+    sources = [source, NVCC] + glob.glob(os.path.join(HERE, "*", "*.h")) + glob.glob(os.path.join(HERE, "*", "*.cuh"))
+    if os.path.exists(program) and os.path.getmtime(program) >= max(map(os.path.getmtime, sources)):
+        return program
     os.makedirs(BUILD, exist_ok=True)
-    cmd = [NVCC, *FLAGS, SOURCE, "-o", PROGRAM]
+    cmd = [NVCC, source, "-o", program]
     print("$ " + " ".join(cmd), flush=True)
     subprocess.run(cmd, check=True)
+    return program
 
 
 def main():
@@ -73,7 +80,13 @@ def main():
     parser.add_argument("segment", nargs="?", help="a folder name in production/data/; leave out to list them")
     parser.add_argument("--frame", type=int, default=0)
     parser.add_argument("--laser", type=int, default=1)
+    parser.add_argument("--merge", action="store_true", help="merge every converted frame of the top laser, world frame")
+    parser.add_argument("--hold", type=int, help="with --merge: leave this frame out")
+    parser.add_argument("--check", type=int, metavar="FRAME",
+                        help="step 8 check: merge without FRAME, compare the cloud with FRAME's own ranges")
     args = parser.parse_args()
+    if args.hold is not None and not args.merge:
+        sys.exit("--hold goes with --merge")
 
     if args.segment is None:
         list_segments()
@@ -82,13 +95,33 @@ def main():
     folder = os.path.join(DATA, args.segment)
     if not os.path.exists(os.path.join(folder, "calibration.bin")):
         sys.exit(f"Not converted: {folder}. Run production/waymo/convert.py first.")
+    os.makedirs(os.path.join(OUTPUT, args.segment), exist_ok=True)
+
+    if args.check is not None:
+        merge = build("merge_drive")
+        check = build("check_held_out")
+        out = os.path.join(OUTPUT, args.segment, f"{args.segment}_world_hold{args.check:04d}.bin")
+        for cmd in ([merge, folder, out, str(args.check)], [check, folder, out, str(args.check)]):
+            print("$ " + " ".join(cmd), flush=True)
+            code = subprocess.run(cmd).returncode
+            if code != 0:
+                return code
+        return 0
+
+    if args.merge:
+        program = build("merge_drive")
+        name = f"{args.segment}_world" + ("" if args.hold is None else f"_hold{args.hold:04d}") + ".bin"
+        out = os.path.join(OUTPUT, args.segment, name)
+        cmd = [program, folder, out] + ([] if args.hold is None else [str(args.hold)])
+        print("$ " + " ".join(cmd), flush=True)
+        return subprocess.run(cmd).returncode
+
     if args.frame not in frames_of(args.segment).get(args.laser, []):
         sys.exit(f"No range image for frame {args.frame}, laser {args.laser} in {folder}/range/")
 
-    build()
-    os.makedirs(os.path.join(OUTPUT, args.segment), exist_ok=True)
+    program = build("waymo_to_points")
     out = os.path.join(OUTPUT, args.segment, f"frame{args.frame:04d}_laser{args.laser}_vehicle.bin")
-    cmd = [PROGRAM, folder, str(args.frame), str(args.laser), out]
+    cmd = [program, folder, str(args.frame), str(args.laser), out]
     print("$ " + " ".join(cmd), flush=True)
     return subprocess.run(cmd).returncode
 

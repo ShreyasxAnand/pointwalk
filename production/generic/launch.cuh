@@ -1,10 +1,12 @@
 #ifndef POINTWALK_GENERIC_LAUNCH_CUH
 #define POINTWALK_GENERIC_LAUNCH_CUH
 
+#include <climits>           // INT_MAX
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
-#include "kernels.cuh"       // rangeToVehicleKernel
+#include "geometry.h"        // Transform
+#include "kernels.cuh"       // rangeToVehicleKernel, vehicleToWorldKernel
 #include "point.h"           // Point
 #include "range_image.h"     // SensorModel, RangeFrame
 
@@ -14,6 +16,48 @@
 // Exit with a message if a CUDA call fails (CUDA errors are otherwise silent).
 #define CHECK(call) do { cudaError_t e = (call); if (e != cudaSuccess) { \
   fprintf(stderr, "CUDA error: %s (%s line %d)\n", cudaGetErrorString(e), __FILE__, __LINE__); exit(1); } } while (0)
+
+// ===== Step 4: 360 depth picture =====
+
+// Dots -> a 360 depth picture, on the GPU: each box keeps its nearest dot.
+// In:  pts (any frame), worldToSensor (that frame -> the sensor), the picture's W and H.
+// Out: depth, W * H distances (metres), row by row; panoEmpty where no dot landed.
+//      false, with a message, if a size is wrong; depth is then not changed.
+const float panoEmpty = 1e30f;   // "nothing here": larger than any real distance
+
+inline bool panoDepthGPU(const std::vector<Point>& pts, const Transform& worldToSensor,
+                         int W, int H, std::vector<float>& depth) {
+  if (W <= 0 || H <= 0) {
+    fprintf(stderr, "panoDepthGPU: picture is %d x %d, both must be at least 1\n", W, H);
+    return false;
+  }
+  if (pts.empty() || pts.size() > static_cast<size_t>(INT_MAX)) {
+    fprintf(stderr, "panoDepthGPU: %zu dots, must be 1 to %d\n", pts.size(), INT_MAX);
+    return false;
+  }
+  const int N = static_cast<int>(pts.size());
+  const size_t numBoxes = static_cast<size_t>(W) * H;
+
+  Point* d_pts;
+  float* d_depth;
+  CHECK(cudaMalloc(&d_pts, N * sizeof(Point)));
+  CHECK(cudaMalloc(&d_depth, numBoxes * sizeof(float)));
+  CHECK(cudaMemcpy(d_pts, pts.data(), N * sizeof(Point), cudaMemcpyHostToDevice));
+  const std::vector<float> empty(numBoxes, panoEmpty);
+  CHECK(cudaMemcpy(d_depth, empty.data(), numBoxes * sizeof(float), cudaMemcpyHostToDevice));
+
+  const int threads = 256;
+  const int blocks = (N + threads - 1) / threads;   // round up to cover every dot
+  panoDepthKernel<<<blocks, threads>>>(d_pts, N, worldToSensor, W, H, d_depth);
+  CHECK(cudaGetLastError());
+  CHECK(cudaDeviceSynchronize());
+
+  depth.resize(numBoxes);
+  CHECK(cudaMemcpy(depth.data(), d_depth, numBoxes * sizeof(float), cudaMemcpyDeviceToHost));
+  cudaFree(d_pts);
+  cudaFree(d_depth);
+  return true;
+}
 
 // ===== Step 7: unprojection, range image -> vehicle frame =====
 
@@ -75,6 +119,63 @@ inline bool rangeToVehicleGPU(const SensorModel& sensor, const RangeFrame& frame
   cudaFree(d_tiltOfRow);
   cudaFree(d_turnOfColumn);
   cudaFree(d_points);
+  return true;
+}
+
+// ===== Step 8: merge frames, vehicle frame -> world frame =====
+
+// Vehicle-frame dots -> world-frame dots, one per box, on the GPU.
+// In:  vehiclePoints (from rangeToVehicleGPU), ranges (which boxes are empty),
+//      one vehicle -> world Transform per box; all three the same length.
+// Out: worldPoints, one Point per box, same order. Empty boxes become (0, 0, 0).
+//      false, with a message, if a size is wrong; worldPoints is then not changed.
+inline bool vehicleToWorldGPU(const std::vector<Point>& vehiclePoints, const std::vector<float>& ranges,
+                              const std::vector<Transform>& vehicleToWorld,
+                              std::vector<Point>& worldPoints) {
+  const size_t numBoxes = vehiclePoints.size();
+  if (numBoxes == 0) {
+    fprintf(stderr, "vehicleToWorldGPU: no boxes\n");
+    return false;
+  }
+  if (numBoxes > static_cast<size_t>(INT_MAX)) {
+    fprintf(stderr, "vehicleToWorldGPU: %zu boxes, more than an int can count\n", numBoxes);
+    return false;
+  }
+  if (ranges.size() != numBoxes) {
+    fprintf(stderr, "vehicleToWorldGPU: ranges has %zu entries, vehiclePoints has %zu\n", ranges.size(), numBoxes);
+    return false;
+  }
+  if (vehicleToWorld.size() != numBoxes) {
+    fprintf(stderr, "vehicleToWorldGPU: vehicleToWorld has %zu entries, vehiclePoints has %zu\n",
+            vehicleToWorld.size(), numBoxes);
+    return false;
+  }
+
+  Point* d_vehiclePoints;
+  float* d_ranges;
+  Transform* d_vehicleToWorld;
+  Point* d_worldPoints;
+  CHECK(cudaMalloc(&d_vehiclePoints, numBoxes * sizeof(Point)));
+  CHECK(cudaMalloc(&d_ranges, numBoxes * sizeof(float)));
+  CHECK(cudaMalloc(&d_vehicleToWorld, numBoxes * sizeof(Transform)));
+  CHECK(cudaMalloc(&d_worldPoints, numBoxes * sizeof(Point)));
+  CHECK(cudaMemcpy(d_vehiclePoints, vehiclePoints.data(), numBoxes * sizeof(Point), cudaMemcpyHostToDevice));
+  CHECK(cudaMemcpy(d_ranges, ranges.data(), numBoxes * sizeof(float), cudaMemcpyHostToDevice));
+  CHECK(cudaMemcpy(d_vehicleToWorld, vehicleToWorld.data(), numBoxes * sizeof(Transform), cudaMemcpyHostToDevice));
+
+  const int threads = 256;
+  const int blocks = static_cast<int>((numBoxes + threads - 1) / threads);   // round up to cover every box
+  vehicleToWorldKernel<<<blocks, threads>>>(d_vehiclePoints, d_ranges, d_vehicleToWorld,
+                                            static_cast<int>(numBoxes), d_worldPoints);
+  CHECK(cudaGetLastError());
+  CHECK(cudaDeviceSynchronize());
+
+  worldPoints.resize(numBoxes);
+  CHECK(cudaMemcpy(worldPoints.data(), d_worldPoints, numBoxes * sizeof(Point), cudaMemcpyDeviceToHost));
+  cudaFree(d_vehiclePoints);
+  cudaFree(d_ranges);
+  cudaFree(d_vehicleToWorld);
+  cudaFree(d_worldPoints);
   return true;
 }
 

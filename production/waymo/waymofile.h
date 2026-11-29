@@ -1,10 +1,11 @@
 #ifndef WAYMOFILE_H
 #define WAYMOFILE_H
 
-// Readers for the three kinds of file that waymo/convert.py writes:
-//   range/frameFFFF_laserL.bin   one range image          -> readWaymoRange
-//   calibration.bin              every laser's calibration -> readWaymoCalibration
-//   poses.bin                    every frame's vehicle pose -> readWaymoPoses
+// Readers for the four kinds of file that waymo/convert.py writes:
+//   range/frameFFFF_laserL.bin        one range image          -> readWaymoRange
+//   range/frameFFFF_laserL_pose.bin   one per-box pose image   -> readWaymoLidarPose
+//   calibration.bin                   every laser's calibration -> readWaymoCalibration
+//   poses.bin                         every frame's vehicle pose -> readWaymoPoses
 // The byte layout is in waymo/DATA_FORMAT.md, part 2. Plain C++, no CUDA in here.
 //
 // RAW ON PURPOSE. These hand back the numbers exactly as they are in the file:
@@ -55,6 +56,19 @@ struct WaymoPose {
   double vehicleToWorld[16];  // 4x4 matrix, read row by row
 };
 
+// One per-box pose image: where the vehicle was when each box of one range
+// image was measured (top laser only).
+struct WaymoLidarPose {
+  long long timestamp;         // the frame's time, in microseconds
+  int frame;                   // frame number: place in time order, from 0
+  int laser;                   // Waymo's laser name (1)
+  int H, W, C;                 // rows, columns, numbers per box (6)
+  std::vector<float> values;   // H * W * 6 numbers, box (row, col) at
+                               //   values[(row * W + col) * 6 + c], c: roll, pitch,
+                               //   yaw (radians), x, y, z (metres), vehicle -> world.
+                               // A box with no return holds six zeros.
+};
+
 // ---- helpers used only in this file ----
 
 // Print "which file: what is wrong" and return false, so a reader can write
@@ -73,7 +87,7 @@ inline long long waymoFileSize(FILE* f) {
   return size;
 }
 
-// ---- the three readers ----
+// ---- the four readers ----
 
 // Read one range image file. Returns false (after printing why) if the file is
 // missing, is not a range image file, has impossible sizes, or is not exactly
@@ -228,6 +242,54 @@ inline bool readWaymoPoses(const char* path, std::vector<WaymoPose>& poses) {
       return waymoFail(f, path, "could not read a pose");
     }
   }
+  fclose(f);
+  return true;
+}
+
+// Read one per-box pose file (range/frameFFFF_laserL_pose.bin).
+// In:  the path.
+// Out: pose, numbers as stored; false (after printing why) if the file is
+//      missing, is not a pose file, has impossible sizes, C is not 6, or it is
+//      not exactly as long as its header says.
+inline bool readWaymoLidarPose(const char* path, WaymoLidarPose& pose) {
+  const long long headerBytes = 36;
+  char why[200];
+
+  FILE* f = fopen(path, "rb");
+  if (!f) return waymoFail(f, path, "cannot open the file");
+  long long size = waymoFileSize(f);
+  if (size < headerBytes) {
+    snprintf(why, sizeof why, "file is %lld bytes, shorter than the %lld-byte header", size, headerBytes);
+    return waymoFail(f, path, why);
+  }
+
+  char magic[8];
+  bool ok = fread(magic, 1, 8, f) == 8
+         && fread(&pose.timestamp, sizeof(long long), 1, f) == 1
+         && fread(&pose.frame, sizeof(int), 1, f) == 1
+         && fread(&pose.laser, sizeof(int), 1, f) == 1
+         && fread(&pose.H, sizeof(int), 1, f) == 1
+         && fread(&pose.W, sizeof(int), 1, f) == 1
+         && fread(&pose.C, sizeof(int), 1, f) == 1;
+  if (!ok) return waymoFail(f, path, "could not read the header");
+  if (memcmp(magic, "PWLPOSE1", 8) != 0)
+    return waymoFail(f, path, "does not start with PWLPOSE1, so it is not a per-box pose file");
+
+  if (pose.H <= 0 || pose.W <= 0 || pose.H > 100000 || pose.W > 100000 || pose.C != 6) {
+    snprintf(why, sizeof why, "impossible size in the header: H %d, W %d, C %d (C must be 6)", pose.H, pose.W, pose.C);
+    return waymoFail(f, path, why);
+  }
+  long long count = (long long)pose.H * pose.W * pose.C;
+  long long expected = headerBytes + count * (long long)sizeof(float);
+  if (size != expected) {
+    snprintf(why, sizeof why, "file is %lld bytes, but H %d x W %d x C %d needs exactly %lld",
+             size, pose.H, pose.W, pose.C, expected);
+    return waymoFail(f, path, why);
+  }
+
+  pose.values.resize((size_t)count);
+  if (fread(pose.values.data(), sizeof(float), (size_t)count, f) != (size_t)count)
+    return waymoFail(f, path, "could not read all the values");
   fclose(f);
   return true;
 }

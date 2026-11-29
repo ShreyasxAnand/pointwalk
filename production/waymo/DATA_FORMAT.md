@@ -166,13 +166,53 @@ it can only step in units of about 1 mm, and the error grows each time
 matrices are multiplied. That is why the converter keeps every matrix in
 doubles.
 
+### Table `lidar_pose`: one row per frame, top laser only
+
+199 rows, laser 1 only, the same timestamps as `lidar` **[data]**. Converted
+since 2026-11-29 (`range/frameFFFF_laser1_pose.bin`, below).
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `[LiDARPoseComponent].range_image_return1.values` | flat list of float32 | 6 numbers per box of the top laser's range image |
+| `[LiDARPoseComponent].range_image_return1.shape` | 3 x int32 | `[64, 2650, 6]` |
+
+**The six numbers [docs + data]:** roll, pitch, yaw (radians), x, y, z
+(metres): where the vehicle was when that box was measured, as a vehicle ->
+world transform (the car moves during one spin). Waymo's docs:
+`v2/perception/lidar.py` (`LiDARPoseComponent`, `PoseRangeImage`) and
+`dataset.proto` (`range_image_pose_compressed`): "Inner dimensions are [roll,
+pitch, yaw, x, y, z] represents a transform from vehicle frame to global
+frame for every range image pixel", "3-2-1 Euler angle rotations ... yaw, then
+pitch and finally roll rotation about the z, y and x axes". Units and order
+from `utils/transform_utils.py` `get_rotation_matrix`: radians,
+`R = R_yaw * R_pitch * R_roll` (roll applied to a dot first), with
+`R_roll` about x, `R_pitch` about y, `R_yaw` about z, right hand rule.
+The translation goes in the last column as usual.
+
+Checked against `vehicle_pose` [data], middle box (32, 1325):
+
+| Frame | vehicle_pose x, y, z | box x, y, z | vehicle_pose yaw (atan2(M[4], M[0])) | box yaw | max \|Rz Ry Rx - R\| | other order Rx Ry Rz |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 | 860.595, 15568.675, -651.441 | 860.593, 15568.677, -651.442 | -0.796711 | -0.796664 | 1.39e-04 | 9.84e-03 |
+| 50 | 865.993, 15563.576, -651.468 | 865.993, 15563.576, -651.467 | -0.786836 | -0.786770 | 4.68e-05 | 1.13e-02 |
+| 100 | 866.038, 15563.538, -651.470 | 866.038, 15563.537, -651.470 | -0.788179 | -0.788083 | 6.78e-05 | 1.17e-02 |
+| 198 | 866.037, 15563.538, -651.469 | 866.037, 15563.538, -651.469 | -0.788179 | -0.788255 | 5.45e-05 | 1.20e-02 |
+
+Within frame 0 the box positions span 0.13 m in x and 0.14 m in y (the car is
+moving); in frame 150 they do not change at the mm level (it has stopped).
+
+**Boxes with no return hold six zeros [data]:** frames 0, 50 and 150: the
+all-zero boxes are exactly the boxes whose range is -1 (19804, 19187, 21203).
+
+**Float32 positions [data]:** x, y, z are stored as float32, so near 15,000 m
+they only step in about 1 mm. That is the data's own precision.
+
 ### Tables for later (not converted yet)
 
 Columns were printed from the real files; the contents were not read.
 
 | Table | What it is | Checked |
 | --- | --- | --- |
-| `lidar_pose` | a pose for every box of the TOP laser's image (the car moves during one spin). 199 rows, laser 1 only, shape `[64, 2650, 6]`, float32. What the 6 numbers are: not checked. | **[data]** |
 | `lidar_box` | labelled 3D boxes around objects: centre, size, heading, type, speed. 18633 rows. For removing moving objects. | **[data]** |
 | `camera_image` | JPEG bytes per (frame, camera), with the camera's pose and shutter timing. 5 cameras, 343 MB. | **[data]** |
 | `camera_calibration` | per camera: `f_u`, `f_v`, `c_u`, `c_v`, distortion `k1 k2 p1 p2 k3`, a 4x4 extrinsic, width, height. | **[data]** |
@@ -193,14 +233,15 @@ above:
 python waymo/convert.py --input <folder> --segment <id> --out <dir>
 ```
 
-`<folder>` holds `lidar/`, `lidar_calibration/` and `vehicle_pose/`. It can be
-a local folder, `gs://...` or `s3://...`.
+`<folder>` holds `lidar/`, `lidar_calibration/`, `lidar_pose/` and
+`vehicle_pose/`. It can be a local folder, `gs://...` or `s3://...`.
 
-Add `--frames N` to write range images for the first N frames only (frame
+Add `--frames N` to write range images and per-box poses for the first N frames only (frame
 numbers 0 to N - 1). `calibration.bin` and `poses.bin` are always written
 whole. Two frames are 20.8 MB and take a few seconds.
 
-The full output for the checked segment is 2.07 GB in 997 files:
+The full output for the checked segment is 2.88 GB in 1196 files (18.6 s
+from local Parquet):
 
 ```
 <out>/calibration.bin
@@ -209,9 +250,12 @@ The full output for the checked segment is 2.07 GB in 997 files:
 <out>/range/frame0000_laser2.bin
 ...
 <out>/range/frame0198_laser5.bin
+<out>/range/frame0000_laser1_pose.bin
+...
+<out>/range/frame0198_laser1_pose.bin
 ```
 
-Rules for all three kinds of file:
+Rules for all four kinds of file:
 
 - **Nothing is changed.** Every number is the one in the Parquet file: Waymo's
   order, Waymo's axes, metres and radians. Checked on 2026-11-24: all 995
@@ -244,6 +288,27 @@ The header is 36 bytes. Channel `c` of the box at (`row`, `col`) is float
 number `(row * W + col) * C + c`. A box with no return holds -1.
 
 File sizes: 2,713,636 bytes for laser 1, 1,920,036 bytes for lasers 2 to 5.
+
+### `range/frameFFFF_laser1_pose.bin`: one per-box pose image
+
+`FFFF` is the frame number with 4 digits. Top laser only: Waymo has no other.
+
+| Bytes | Type | Field |
+| --- | --- | --- |
+| 8 | char[8] | the letters `PWLPOSE1` |
+| 8 | long long | timestamp in microseconds |
+| 4 | int | frame number |
+| 4 | int | laser name (1) |
+| 4 | int | H, rows (64) |
+| 4 | int | W, columns (2650) |
+| 4 | int | C, numbers per box (6) |
+| H * W * 6 * 4 | float | the poses, laid out as in Waymo's flat list |
+
+The header is 36 bytes, the same as a range file. Number `c` of the box at
+(`row`, `col`) is float number `(row * W + col) * 6 + c`, with `c`: 0 roll,
+1 pitch, 2 yaw (radians), 3 x, 4 y, 5 z (metres, Waymo world axes),
+vehicle -> world, `R = Rz(yaw) * Ry(pitch) * Rx(roll)`. A box with no
+return holds six zeros. File size: 4,070,436 bytes.
 
 ### `calibration.bin`: every laser
 
@@ -284,7 +349,8 @@ Each frame takes 136 bytes. The checked segment gives 27,076 bytes.
 ### Reading the files in C++
 
 `io/waymo/waymofile.h` has one reader per kind of file: `readWaymoRange`,
-`readWaymoCalibration` and `readWaymoPoses`. They return the numbers exactly
+`readWaymoCalibration` and `readWaymoPoses`. `production/waymo/waymofile.h`
+also has `readWaymoLidarPose` for the per-box pose files. They return the numbers exactly
 as stored: nothing is reordered, flipped or turned into angles. Each one
 checks the 8 letters, the sizes in the header and the size of the file. On a
 problem it prints one line to stderr naming the file and the reason, and

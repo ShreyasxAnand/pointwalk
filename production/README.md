@@ -11,8 +11,11 @@ Builds a point cloud from Waymo lidar data, on the GPU.
 | 3 | Calibration -> a tilt per row, a turn per column, the mount | `adapters/waymo_adapter.h` |
 | 4 | Range image -> one dot per box, in the vehicle frame (GPU) | `generic/launch.cuh`, `generic/kernels.cuh`, `generic/geometry.h` |
 | 5 | Drop empty boxes, write the point cloud | `generic/pointcloud.h` |
+| 6 | Every frame: the pose -> vehicleToWorld (re-centred), dots -> world frame (GPU), merge | `adapters/waymo_adapter.h`, `generic/launch.cuh`, `merge_drive.cu` |
 
 Stages 2 to 5 are `waymo_to_points.cu`, normally started by `run.py`.
+Stage 6 is `merge_drive.cu` (`run.py --merge`). World origin: frame 0's
+vehicle position, so every dot stays near 0 where floats are fine.
 The adapter (stage 3) runs on the CPU, once per laser.
 
 ## Run
@@ -27,9 +30,22 @@ python production/waymo/convert.py --input gs://waymo_open_dataset_v_2_0_1/train
 # Stages 2 to 5: list the converted segments, then build one frame
 python production/run.py
 python production/run.py <segment> [--frame F] [--laser L]
+
+# Stage 6: merge every converted frame of the top laser, world frame
+python production/run.py <segment> --merge [--hold F]
+
+# Step 8 check: merge without frame F, draw it from F's sensor, compare with F
+python production/run.py <segment> --check F
+
+# Look at a result (from the repo root; VS Code forwards the port,
+# open http://localhost:8000 on the Mac)
+tools/nvcc.sh src/viewer.cu -o build/viewer
+python viewer/server.py --renderer build/viewer --scene production/output/<segment>/<segment>_world.bin --port 8000
 ```
 
 - `--frames N` converts frames 0 to N - 1. Frame numbers start at 0.
 - `--laser` defaults to 1, the top laser. Lasers 2 to 5 are not supported yet.
-- Output: `output/<segment>/frameFFFF_laserL_vehicle.bin`.
+- Output: `output/<segment>/frameFFFF_laserL_vehicle.bin`; with `--merge`,
+  `output/<segment>/<segment>_world.bin` (`_holdFFFF` added with `--hold`).
+- Compiler flags: `tools/nvcc.sh` (one place for every nvcc build).
 - `data/` and `output/` are links to `~/data/waymo` and `~/data/pointwalk_out`.

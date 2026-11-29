@@ -5,6 +5,7 @@ The dataset is a folder of table folders, one Parquet file per segment:
 
     <input>/lidar/<segment>.parquet
     <input>/lidar_calibration/<segment>.parquet
+    <input>/lidar_pose/<segment>.parquet
     <input>/vehicle_pose/<segment>.parquet
 
 <input> can be a local folder, gs://bucket/folder or s3://bucket/folder.
@@ -26,6 +27,11 @@ CALIB_EXTRINSIC = "[LiDARCalibrationComponent].extrinsic.transform"        # 16 
 CALIB_BEAM_MIN = "[LiDARCalibrationComponent].beam_inclination.min"
 CALIB_BEAM_MAX = "[LiDARCalibrationComponent].beam_inclination.max"
 CALIB_BEAM_VALUES = "[LiDARCalibrationComponent].beam_inclination.values"  # list of doubles, or null
+
+# lidar_pose: one row per (frame, laser), top laser only. Per box: roll, pitch,
+# yaw (radians), x, y, z (metres), vehicle -> world. Zeros where there is no return.
+LIDAR_POSE_VALUES = "[LiDARPoseComponent].range_image_return1.values"   # flat list of float32
+LIDAR_POSE_SHAPE = "[LiDARPoseComponent].range_image_return1.shape"     # [H, W, 6]
 
 # vehicle_pose: one row per frame.
 POSE_TRANSFORM = "[VehiclePoseComponent].world_from_vehicle.transform"     # 16 doubles
@@ -54,7 +60,7 @@ def require_table(fs, root, tag, segment):
     if not fs.exists(path):
         raise SystemExit(
             f"Not found: {path}\n"
-            f"--input must be the folder that holds lidar/, lidar_calibration/ and "
-            f"vehicle_pose/, and --segment a file name in them without .parquet."
+            f"--input must be the folder that holds lidar/, lidar_calibration/, lidar_pose/ "
+            f"and vehicle_pose/, and --segment a file name in them without .parquet."
         )
     return path

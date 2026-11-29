@@ -2,14 +2,15 @@
 #define POINTWALK_ADAPTERS_WAYMO_ADAPTER_H
 
 // Waymo adapter: one laser's raw calibration -> tilts, turns and the mount for
-// geometry.h. The only code that knows Waymo's conventions.
+// geometry.h; a frame's raw pose -> vehicleToWorld. The only code that knows
+// Waymo's conventions.
 // Waymo axes: x forward, y left, z up. Raw file layout: waymo/DATA_FORMAT.md.
 
 #include <cmath>       // atan2
 #include <cstdio>      // fprintf
 #include <vector>
-#include "../waymo/waymofile.h"       // WaymoLaserCalibration
-#include "../generic/geometry.h"     // SensorToVehicle
+#include "../waymo/waymofile.h"       // WaymoLaserCalibration, WaymoPose
+#include "../generic/geometry.h"     // Transform
 
 // The tilt of each row.
 // In:  the laser's calibration, the number of rows.
@@ -46,10 +47,11 @@ inline void waymoTurnOfColumn(const WaymoLaserCalibration& cal, int W,
   }
 }
 
-// The mount: Waymo's sensor -> vehicle matrix, rewritten in Pointwalk axes.
-// In:  the laser's calibration (extrinsic: 4x4, row by row, Waymo axes).
-// Out: the mount, Pointwalk axes on both sides.
-inline void waymoSensorToVehicle(const WaymoLaserCalibration& cal, SensorToVehicle& mount)
+// Any Waymo 4x4 (Waymo axes on both sides) -> a Transform in Pointwalk axes
+// on both sides. Used for the mount (step 7) and the pose (step 8).
+// In:  M: 4x4, row by row, rotation top-left 3x3, translation last column.
+// Out: out, Pointwalk axes on both sides.
+inline void waymoMatrixToTransform(const double* M, Transform& out)
 {
   // Waymo's matrix, row-major:
   //    [0]  [1]  [2]  | [3]     rows and columns: Waymo x, y, z
@@ -59,25 +61,65 @@ inline void waymoSensorToVehicle(const WaymoLaserCalibration& cal, SensorToVehic
   // Axis mapping:  Pointwalk x (right)   = -Waymo y (left)
   //                Pointwalk y (down)    = -Waymo z (up)
   //                Pointwalk z (forward) = +Waymo x (forward)
-  const double* E = cal.extrinsic;
-
-  mount.t[0] = static_cast<float>(-E[7]);    // right   = -left
-  mount.t[1] = static_cast<float>(-E[11]);   // down    = -up
-  mount.t[2] = static_cast<float>( E[3]);    // forward = forward
+  out.t[0] = static_cast<float>(-M[7]);    // right   = -left
+  out.t[1] = static_cast<float>(-M[11]);   // down    = -up
+  out.t[2] = static_cast<float>( M[3]);    // forward = forward
 
   // Rotation. Each Pointwalk x or y index carries a minus sign: none or both
   // -> plus, exactly one -> minus.
-  mount.R[0][0] = static_cast<float>( E[5]);    // x from x:  Waymo y from y
-  mount.R[0][1] = static_cast<float>( E[6]);    // x from y:  Waymo y from z
-  mount.R[0][2] = static_cast<float>(-E[4]);    // x from z:  Waymo y from x
+  out.R[0][0] = static_cast<float>( M[5]);    // x from x:  Waymo y from y
+  out.R[0][1] = static_cast<float>( M[6]);    // x from y:  Waymo y from z
+  out.R[0][2] = static_cast<float>(-M[4]);    // x from z:  Waymo y from x
 
-  mount.R[1][0] = static_cast<float>( E[9]);    // y from x:  Waymo z from y
-  mount.R[1][1] = static_cast<float>( E[10]);   // y from y:  Waymo z from z
-  mount.R[1][2] = static_cast<float>(-E[8]);    // y from z:  Waymo z from x
+  out.R[1][0] = static_cast<float>( M[9]);    // y from x:  Waymo z from y
+  out.R[1][1] = static_cast<float>( M[10]);   // y from y:  Waymo z from z
+  out.R[1][2] = static_cast<float>(-M[8]);    // y from z:  Waymo z from x
 
-  mount.R[2][0] = static_cast<float>(-E[1]);    // z from x:  Waymo x from y
-  mount.R[2][1] = static_cast<float>(-E[2]);    // z from y:  Waymo x from z
-  mount.R[2][2] = static_cast<float>( E[0]);    // z from z:  Waymo x from x
+  out.R[2][0] = static_cast<float>(-M[1]);    // z from x:  Waymo x from y
+  out.R[2][1] = static_cast<float>(-M[2]);    // z from y:  Waymo x from z
+  out.R[2][2] = static_cast<float>( M[0]);    // z from z:  Waymo x from x
+}
+
+// The mount: Waymo's sensor -> vehicle matrix, rewritten in Pointwalk axes.
+// In:  the laser's calibration (extrinsic: 4x4, row by row, Waymo axes).
+// Out: the mount, Pointwalk axes on both sides.
+inline void waymoSensorToVehicle(const WaymoLaserCalibration& cal, Transform& mount)
+{
+  waymoMatrixToTransform(cal.extrinsic, mount);
+}
+
+// ===== Step 8: merge frames, vehicle frame -> world frame =====
+
+// One frame's pose: Waymo's vehicle -> world matrix, re-centred, in Pointwalk axes.
+// In:  the pose (vehicleToWorld: 4x4, row by row, Waymo axes, doubles; shifts
+//      are thousands of metres), the world origin to subtract (Waymo world
+//      axes, metres, doubles).
+// Out: vehicleToWorld, Pointwalk axes on both sides, shift small enough for floats.
+// The subtraction must happen in doubles, before waymoMatrixToTransform casts.
+inline void waymoVehicleToWorld(const WaymoPose& pose, const double origin[3],
+                                Transform& vehicleToWorld)
+{
+  double M[12];  
+  for (int i = 0; i < 12; i++) M[i] = pose.vehicleToWorld[i];
+  M[3]  -= origin[0];   // shift x
+  M[7]  -= origin[1];   // shift y
+  M[11] -= origin[2];   // shift z
+  waymoMatrixToTransform(M, vehicleToWorld);
+}
+
+// One box's pose: Waymo's per-box vehicle -> world, re-centred, in Pointwalk axes.
+// In:  pose: roll, pitch, yaw (radians), x, y, z (metres, Waymo world axes),
+//      vehicle -> world, one box of a WaymoLidarPose. Rotation
+//      R = Rz(yaw) * Ry(pitch) * Rx(roll): roll applied first. All six zero
+//      means the box has no return.
+//      origin: the world origin to subtract (Waymo world axes, metres, doubles).
+// Out: vehicleToWorld, Pointwalk axes on both sides.
+// Subtract the origin in doubles before anything becomes a float; the axis
+// change is waymoMatrixToTransform's (build a Waymo 4x4 and call it).
+inline void waymoVehicleToWorldPerBox(const float pose[6], const double origin[3],
+                                      Transform& vehicleToWorld)
+{
+  // YOUR BODY
 }
 
 #endif
