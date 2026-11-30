@@ -48,9 +48,18 @@ def main():
     point = samples[:, 1].astype(int)
     du = np.empty(len(samples))
     dv = np.empty(len(samples))
+    names = {}
+    for line in open(os.path.join(out, "cameras_export.txt")):
+        if line.startswith("P"):
+            v = line.split()
+            names[int(v[1])] = f"frame{int(v[2]):04d}_camera{int(v[3])}.png"
+    keep = np.array([names[p] in m.name_to_image_id for p in photo])   # held-out photos are not in images.bin
+    photo, point, samples = photo[keep], point[keep], samples[keep]
+    du = np.empty(len(samples))
+    dv = np.empty(len(samples))
     for p in np.unique(photo):
         rows = photo == p
-        img = m.images[p + 1]
+        img = m.images[m.name_to_image_id[names[p]]]
         cam = m.cameras[img.camera_id]
         X = xyz[point[rows] + 1] @ img.R().T + img.tvec
         u = cam.fx * X[:, 0] / X[:, 2] + cam.cx

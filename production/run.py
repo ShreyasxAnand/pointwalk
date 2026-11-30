@@ -114,6 +114,8 @@ def main():
                              "(output/<segment>/gsplat/), then the export check; needs the --seen cloud")
     parser.add_argument("--cell", type=float, default=0.15,
                         help="with --export: start-point cell size, metres (default 0.15)")
+    parser.add_argument("--holdout", metavar="A-B",
+                        help="with --export: leave frames A to B (all cameras) out of the training files")
     parser.add_argument("--depth", action="store_true",
                         help="with --export: per-photo lidar points for the trainer's depth loss "
                              "(needs merge_drive's --frames and --seen-cameras files)")
@@ -161,7 +163,8 @@ def main():
             sys.exit(f"No {seen}. Run --merge --static --color --seen first.")
         tag = "" if args.cell == 0.15 else f"_cell{args.cell:g}"
         start = os.path.join(out, f"{args.segment}_start_points{tag}.bin")
-        export = os.path.join(out, "gsplat" + tag + ("_depth" if args.depth else ""))
+        export = os.path.join(out, "gsplat" + tag + ("_depth" if args.depth else "") +
+                              (f"_hold{args.holdout}" if args.holdout else ""))
         os.makedirs(export, exist_ok=True)
         thin = [sys.executable, os.path.join(HERE, "gsplat", "thin_points.py"), cloud, seen, start,
                 "--cell", str(args.cell)]
@@ -175,6 +178,8 @@ def main():
             tracks = os.path.join(export, "tracks.npz")
             thin += ["--frames", frames, "--seen-cameras", cams, "--tracks", tracks]
             colmap += ["--tracks", tracks]
+        if args.holdout:
+            colmap += ["--holdout", args.holdout]
         steps = [
             thin,
             [build("export_cameras"), folder, start, os.path.join(export, "cameras_export.txt")],

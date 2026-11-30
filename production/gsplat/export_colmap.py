@@ -1,7 +1,7 @@
 """Step 11: write the trainer's input (COLMAP layout) from export_cameras' output.
 
     python production/gsplat/export_colmap.py <converted folder> <start points.bin> <export folder>
-        [--tracks tracks.npz]
+        [--tracks tracks.npz] [--holdout A-B]
 
 <export folder>/cameras_export.txt must already exist (export_cameras). Writes:
   images/frameFFFF_cameraC.png   every photo, lens distortion removed, full size,
@@ -25,6 +25,10 @@ Undistortion: output pixel (col, row) has its centre at (col + 0.5, row + 0.5)
 from where distortPixel's formula (OpenCV's radial-tangential model, Waymo's
 k1 k2 p1 p2 k3) puts that point in the original photo.
 Needs numpy and OpenCV (the gsplat312 environment).
+
+--holdout A-B: the photos of frames A to B (all cameras) are held out: their
+images, masks and lists are written, but they are left out of images.bin (and
+the tracks), so the trainer never sees them. They are listed in holdout.txt.
 """
 
 import os
@@ -84,7 +88,7 @@ def read_export(path):
                 n = int(w[3])
                 outlines.setdefault(int(w[1]), []).append(np.array(w[4:4 + 2 * n], float).reshape(n, 2))
             elif w[0] == "S":
-                samples.append((int(w[1]), int(w[2]), float(w[3]), float(w[4])))
+                pass   # check samples: read by check_export.py, not needed here
     return photos, outlines, samples
 
 
@@ -220,9 +224,14 @@ def read_cloud(path):
 def main():
     args = sys.argv[1:]
     tracks = None
-    if len(args) == 5 and args[3] == "--tracks":
-        tracks = args[4]
-        args = args[:3]
+    holdout = None
+    while len(args) > 3 and args[-2] in ("--tracks", "--holdout"):
+        if args[-2] == "--tracks":
+            tracks = args[-1]
+        else:
+            a, b = (int(x) for x in args[-1].split("-"))
+            holdout = (a, b)
+        args = args[:-2]
     if len(args) != 3:
         raise SystemExit(__doc__)
     folder, start_points, out = args
@@ -236,7 +245,15 @@ def main():
         print(f"depth observations: per photo before the cap median {int(np.median(before))} "
               f"(min {before.min()}, max {before.max()}); kept median {int(np.median(kept))} "
               f"(min {kept.min()}, max {kept.max()}, cap {TRACK_CAP}); total {kept.sum()}")
-    write_colmap(os.path.join(out, "sparse", "0"), photos, pts, colors, obs)
+    train = list(range(len(photos)))
+    if holdout:
+        held = [i for i, p in enumerate(photos) if holdout[0] <= p["frame"] <= holdout[1]]
+        train = [i for i in train if i not in set(held)]
+        with open(os.path.join(out, "holdout.txt"), "w") as f:
+            f.write("".join(name_of(photos[i]) + "\n" for i in held))
+        print(f"held out: frames {holdout[0]}-{holdout[1]}, {len(held)} photos (holdout.txt); {len(train)} for training")
+    write_colmap(os.path.join(out, "sparse", "0"), [photos[i] for i in train], pts, colors,
+                 None if obs is None else [obs[i] for i in train])
     jobs = [(folder, out, p, outlines.get(p["index"], [])) for p in photos]
     with Pool(8) as pool:
         stats = pool.map(export_one, jobs, chunksize=8)
