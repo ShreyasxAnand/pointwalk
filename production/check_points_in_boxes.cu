@@ -1,17 +1,5 @@
-// The step 9 count check: do our dots land in Waymo's boxes as often as
-// Waymo says they should?
-// Usage: check_points_in_boxes <converted folder>
-// For every converted frame of the top laser and every labelled box of that
-// frame (all objects, moving or not), margin 0: count our first-return dots
-// inside the box (insideObjectBox) and divide by Waymo's
-// num_top_lidar_points_in_box. Over the boxes where Waymo counts at least
-// minLabelPoints, prints the median of that ratio and PASS or FAIL against
-// [passLow, passHigh].
-// Control: the same count with every box mirrored left-right (vehicle x ->
-// -x). If the boxes were wrong in a way the mirror hides, the control would
-// come out as high as the real run.
-// Waymo's count may include second returns; we use the first only.
-// Normally started by run.py --count-check. Exits with 1 on any error.
+// Our first-return dots per Waymo box / num_top_lidar_points_in_box: median, PASS or FAIL, mirrored control.
+// Usage: check_points_in_boxes <converted folder> [--no-compensation]
 
 #include <algorithm>  // nth_element
 #include <cstdio>
@@ -25,8 +13,8 @@
                                         // loadWaymoObjectBoxes, waymoFrameExists
 
 const int laser = 1;                // the top laser: the one Waymo's count is for
-const long long minLabelPoints = 20;
-const float passLow = 0.7f, passHigh = 1.1f;   // set by the user, 2026-11-28
+const long long minLabelPoints = 20;   // smaller boxes are left out
+const float passLow = 0.7f, passHigh = 1.1f;   // pass range for the median ratio
 
 // The middle value (the lower of the two middles for an even count); reorders values.
 float median(std::vector<float>& values) {
@@ -42,8 +30,7 @@ float quantile(std::vector<float>& values, float q) {
   return values[k];
 }
 
-// The same box mirrored left-right (vehicle x -> -x). With S = diag(-1, 1, 1),
-// a dot p is in the mirrored box when S p is in the box:
+// The box mirrored left-right (vehicle x -> -x), the control. With S = diag(-1, 1, 1):
 // S (R S p + t) = (S R S) p + S t, which keeps R a rotation.
 ObjectBox mirrorLeftRight(const ObjectBox& box) {
   ObjectBox out = box;
@@ -85,7 +72,7 @@ int main(int argc, char** argv) {
     if (!waymoFrameExists(folder.c_str(), frame, laser)) continue;
     if (!loadWaymoFrame(folder.c_str(), frame, laser, rangeFrame)) return 1;
     if (!rangeToVehicleGPU(sensor, rangeFrame, vehiclePoints)) return 1;
-    if (compensate) {   // capture time -> frame instant (the boxes are at the frame instant)
+    if (compensate) {   // capture time -> frame instant, where the boxes are
       if (!loadWaymoCompensation(folder.c_str(), frame, laser, poses[frame], sensor.H, sensor.W, captureToFrame)) return 1;
       if (!vehicleToWorldGPU(vehiclePoints, rangeFrame.ranges, captureToFrame, compensatedPoints)) return 1;
       vehiclePoints.swap(compensatedPoints);

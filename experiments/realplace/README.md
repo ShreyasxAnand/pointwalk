@@ -1,8 +1,13 @@
 # Real place experiment
 
 A detour from the step-by-step project: real aerial lidar in the viewer, then a
-pipeline that fills in what the plane could not see. Nothing in `src/`, `viewer/`
-or `tests/` is changed by it.
+pipeline that fills in what the plane could not see. Nothing else in the repo
+depends on it. Parked (judged a failure by the user on 2026-11-22).
+
+Its C++ uses the old dev headers (`camera.h`, `pack.h`, `move.h`, ...), which
+are in `history/src/` since 2026-12-04. Build from the repo root:
+
+    production/nvcc.sh -Ihistory/src experiments/realplace/viewer_real.cu -o experiments/realplace/build/viewer_real
 
 ## The pipeline, one script per stage
 
@@ -21,7 +26,7 @@ or `tests/` is changed by it.
 | File | What it is |
 | --- | --- |
 | `kernels_real.h` | `splatKernel` (each dot a small square sized by distance) and `resolveSkyKernel` (empty boxes become sky) |
-| `viewer_real.cu` | `src/viewer.cu` with those two kernels, the opening pose read from a file, and the dot size from the command line |
+| `viewer_real.cu` | The viewer program (then `src/viewer.cu`, now `production/viewer.cu`) with those two kernels, the opening pose read from a file, and the dot size from the command line |
 
 ## Confidence
 

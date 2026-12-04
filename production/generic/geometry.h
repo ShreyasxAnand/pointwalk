@@ -2,24 +2,106 @@
 #define POINTWALK_GENERIC_GEOMETRY_H
 
 #include <cmath>          // sinf, cosf, atan2f, sqrtf
+#include <cstring>        // memcpy
 #include "cpu_and_gpu.h"  // HD
 
-// Math shared by the CPU and the GPU: every function is HD.
-// Axes in every frame: +x right, +y down, +z forward. Distances in metres.
-// Angles in radians. Tilt: 0 level, positive down. Turn: 0 straight ahead,
-// positive right. Grids are stored row by row: box (row, col) is at row * W + col.
+// Math shared by CPU and GPU (all HD). Axes: +x right, +y down, +z forward; metres, radians.
+// Tilt: 0 level, + down. Turn: 0 ahead, + right. Grids row by row: (row, col) at row * W + col.
 
-// ===== Step 4: 360 depth picture =====
-// A picture W boxes wide (column 0 directly behind, turning right, W/2 straight
-// ahead) and H boxes tall (row 0 straight up, H/2 level, row H straight down).
+// ===== Camera pose =====
 
-// A dot nearer than this (metres) is left out of the picture: at 0 it has no
-// direction and would hide the real nearest dot. CPU and GPU both use this name.
+// A move from one frame to another: a dot becomes R * dot + t.
+// Names say the frames: mount (sensor -> vehicle), vehicleToWorld.
+struct Transform {
+  float R[3][3];   // rotation
+  float t[3];      // translation (metres)
+};
+
+// Move a dot from one frame to the next: R * dot + t.
+HD inline void applyTransform(float x, float y, float z, const Transform& transform,
+                              float& xOut, float& yOut, float& zOut)
+{
+  xOut = transform.R[0][0] * x + transform.R[0][1] * y + transform.R[0][2] * z + transform.t[0];
+  yOut = transform.R[1][0] * x + transform.R[1][1] * y + transform.R[1][2] * z + transform.t[1];
+  zOut = transform.R[2][0] * x + transform.R[2][1] * y + transform.R[2][2] * z + transform.t[2];
+}
+
+// worldToCamera for a camera at (Cx, Cy, Cz) in the world, turned by yaw
+// (radians, + right) and pitch (radians, + up).
+HD inline void setPose(Transform& worldToCamera, float Cx, float Cy, float Cz, float yaw, float pitch)
+{
+    float sinYaw = sinf(yaw);
+    float cosYaw = cosf(yaw);
+    float sinPitch = sinf(pitch);
+    float cosPitch = cosf(pitch);
+    worldToCamera.R[0][0] = cosYaw;
+    worldToCamera.R[0][1] = 0.0f;
+    worldToCamera.R[0][2] = -sinYaw;
+    worldToCamera.R[1][0] = sinYaw * sinPitch;
+    worldToCamera.R[1][1] = cosPitch;
+    worldToCamera.R[1][2] = cosYaw * sinPitch;
+    worldToCamera.R[2][0] = sinYaw * cosPitch;
+    worldToCamera.R[2][1] = -sinPitch;
+    worldToCamera.R[2][2] = cosYaw * cosPitch;
+    worldToCamera.t[0] = -(worldToCamera.R[0][0]*Cx + worldToCamera.R[0][1]*Cy + worldToCamera.R[0][2]*Cz);
+    worldToCamera.t[1] = -(worldToCamera.R[1][0]*Cx + worldToCamera.R[1][1]*Cy + worldToCamera.R[1][2]*Cz);
+    worldToCamera.t[2] = -(worldToCamera.R[2][0]*Cx + worldToCamera.R[2][1]*Cy + worldToCamera.R[2][2]*Cz);
+}
+
+// ===== Depth and dot number in one 64-bit note =====
+
+// Distance bits on the left, dot number on the right: the smaller Packed is the nearer dot.
+// Holds only for positive distances, whose raw float bits sort like ints. atomicMin takes this type.
+
+typedef unsigned long long Packed;
+
+// Distance bits on the left, dot number on the right.
+HD inline Packed packDepthIndex(float depth, unsigned int index) {
+    unsigned int bits;
+    memcpy(&bits, &depth, 4);               // raw bits, not a conversion
+    return ((Packed)bits << 32) | index;
+}
+
+// The distance back out of a Packed.
+HD inline float unpackDepth(Packed packed) {
+    unsigned int bits = (unsigned int)(packed >> 32);
+    float depth;
+    memcpy(&depth, &bits, 4);
+    return depth;
+}
+
+// The dot number back out of a Packed.
+HD inline unsigned int unpackIndex(Packed packed) {
+    return (unsigned int)packed;
+}
+
+// ===== Moving the camera =====
+
+// Where the camera stands and faces, for setPose.
+struct Pose {
+  float x, y, z;      // world, metres
+  float yaw, pitch;   // radians, as in setPose
+};
+
+// One step: turn first, then walk along the ground (pitch ignored). forward, right, up in
+// metres (negative: back, left, down); turn (right) and look (up) in radians.
+HD inline void applyMove(Pose& pose, float forward, float right, float up, float turn, float look)
+{
+  pose.yaw += turn;
+  pose.pitch += look;
+  pose.x += forward * sinf(pose.yaw) + right * cosf(pose.yaw);
+  pose.z += -1 * right * sinf(pose.yaw) + forward * cosf(pose.yaw);
+  pose.y -= up;
+}
+
+// ===== 360 depth picture =====
+
+// W columns: 0 directly behind, W/2 ahead, turning right. H rows: 0 straight up, H/2 level.
+
+// Dots nearer than this (metres) are left out: at 0 a dot has no direction.
 const float panoMinDistance = 0.1f;
 
-// A dot seen from the sensor -> where it lands in the 360 picture.
-// In:  the dot in the sensor frame (metres), the picture's W and H in boxes.
-// Out: u, v: column and row as decimals (217.87 is box 217); distance (metres).
+// Sensor-frame dot (metres) -> u, v: column and row as decimals; distance in metres.
 HD inline void sensorToPano(float x, float y, float z, int W, int H,
                            float& u, float& v, float& distance)
 {
@@ -32,24 +114,14 @@ HD inline void sensorToPano(float x, float y, float z, int W, int H,
   v = (tilt + pi / 2) * H / pi;
 }
 
-// ===== Step 7: unprojection, range image -> vehicle frame =====
-// Tilts and turns come as lists, one per row and column, because a real
-// laser's rows are not evenly spaced.
+// ===== Range image -> vehicle frame =====
+
+// Tilts and turns come per row and column: a real laser's rows are not evenly spaced.
 
 // A box whose range is at or below this has no return.
 const float rangeMinReturn = 0.0f;
 
-// A move from one frame to another: a dot becomes R * dot + t.
-// Variables say which frames: mount (sensor -> vehicle), vehicleToWorld.
-struct Transform {
-  float R[3][3];   // rotation
-  float t[3];      // translation (metres)
-};
-
-// Direction and distance -> the dot as seen from the sensor (unprojection).
-// In:  tilt and turn (radians), distance (metres).
-// Out: the dot's x, y, z in the sensor frame (metres).
-// Example: 30 deg down, 90 deg right, distance 2 -> (1.732, 1, 0).
+// Unproject: tilt, turn (radians) and distance (metres) -> the dot in the sensor frame.
 HD inline void sphericalToSensor(float tilt, float turn, float distance,
                                  float& xs, float& ys, float& zs)
 {
@@ -58,30 +130,14 @@ HD inline void sphericalToSensor(float tilt, float turn, float distance,
   zs = distance * cosf(turn) * cosf(tilt);
 }
 
-// A dot in one frame -> the same dot in the next frame.
-// In:  the dot (metres), the transform from its frame to the next.
-// Out: the dot in the next frame (metres).
-HD inline void applyTransform(float x, float y, float z, const Transform& transform,
-                              float& xOut, float& yOut, float& zOut)
-{
-  xOut = transform.R[0][0] * x + transform.R[0][1] * y + transform.R[0][2] * z + transform.t[0];
-  yOut = transform.R[1][0] * x + transform.R[1][1] * y + transform.R[1][2] * z + transform.t[1];
-  zOut = transform.R[2][0] * x + transform.R[2][1] * y + transform.R[2][2] * z + transform.t[2];
-}
+// ===== Vehicle frame -> world frame =====
 
-// ===== Step 8: merge frames, vehicle frame -> world frame =====
-
-// Two transforms in a row -> one: first aToB, then bToC.
-// In:  aToB, bToC.
-// Out: aToC, so that applyTransform with aToC gives the same dot as aToB then bToC.
-// Example: aToB = R {{0,0,1},{0,1,0},{-1,0,0}} (90 deg right), t (10, 0, 5);
-//          bToC = same R, t (0, -1.5, 0)
-//          -> aToC = R {{-1,0,0},{0,1,0},{0,0,-1}}, t (5, -1.5, -10).
+// One transform for aToB followed by bToC.
 HD inline void composeTransforms(const Transform& aToB, const Transform& bToC, Transform& aToC)
 {
   // bToC.R * (aToB.R * p + aToB.t) + bToC.t
   //   = (bToC.R * aToB.R) * p + (bToC.R * aToB.t + bToC.t)
-  Transform out;   // a local, so aToC may be the same object as an input
+  Transform out;   // a local, so aToC may be an input
   for (int i = 0; i < 3; i++) {
     for (int j = 0; j < 3; j++)
       out.R[i][j] = bToC.R[i][0] * aToB.R[0][j] + bToC.R[i][1] * aToB.R[1][j] + bToC.R[i][2] * aToB.R[2][j];
@@ -90,15 +146,11 @@ HD inline void composeTransforms(const Transform& aToB, const Transform& bToC, T
   aToC = out;
 }
 
-// A transform backwards: aToB -> bToA. R must be a rotation (no stretch).
-// In:  aToB.
-// Out: bToA, so that applying aToB then bToA gives back the dot.
-// Example: R {{0,0,1},{0,1,0},{-1,0,0}}, t (10, 0, 5)
-//          -> R {{0,0,-1},{0,1,0},{1,0,0}}, t (5, 0, -10).
+// bToA from aToB. R must be a rotation.
 HD inline void invertTransform(const Transform& aToB, Transform& bToA)
 {
   // q = R * p + t  ->  p = R^T * (q - t) = R^T * q - R^T * t   (R^-1 = R^T for a rotation)
-  Transform out;   // a local, so bToA may be the same object as aToB
+  Transform out;   // a local, so bToA may be aToB
   for (int i = 0; i < 3; i++) {
     for (int j = 0; j < 3; j++) out.R[i][j] = aToB.R[j][i];
     out.t[i] = -(aToB.R[0][i] * aToB.t[0] + aToB.R[1][i] * aToB.t[1] + aToB.R[2][i] * aToB.t[2]);
@@ -106,59 +158,49 @@ HD inline void invertTransform(const Transform& aToB, Transform& bToA)
   bToA = out;
 }
 
-// ===== Step 9: static scene, drop dots inside moving objects' boxes =====
-// "Box" alone means a range-image box (one row, one column). The 3D box
-// around a labelled object is an ObjectBox.
+// ===== Moving objects =====
 
-// One object's box at one frame. Box frame: origin at the box centre,
-// x right of the object, y down, z the object's forward (along its length).
-// The centre in the vehicle frame is invertTransform(vehicleToBox).t.
+// "Box" alone is a range-image box; a labelled object's 3D box is an ObjectBox.
+
+// One object's box at one frame. Box frame: origin at the centre, x right, y down,
+// z the object's forward. Centre in the vehicle frame: invertTransform(vehicleToBox).t.
 struct ObjectBox {
-  int object;              // which object: 0 .. numObjects - 1, the same number in every frame
+  int object;              // 0 .. numObjects - 1, the same in every frame
   Transform vehicleToBox;  // vehicle frame -> box frame
   float halfSize[3];       // half width (x), half height (y), half length (z), metres
 };
 
-// Each half size grows by this much (metres) before the drop: covers small
-// label errors and the edge of the object.
+// Added to each half size (metres): covers small label errors and the object's edge.
 const float objectBoxMargin = 0.2f;
 
-// Is a dot inside an object box grown by a margin?
-// In:  the dot (vehicle frame, metres), the box, margin (metres, added to each half size).
-// Out: true if the dot, in the box frame, is within halfSize + margin of the
-//      centre on all three axes. A dot exactly on the grown surface is inside.
+// True if the dot (vehicle frame, metres) is within halfSize + margin of the centre
+// on every box axis; a dot on that surface is inside.
 HD inline bool insideObjectBox(float x, float y, float z, const ObjectBox& box, float margin)
 {
   float xb; float yb; float zb;
-  applyTransform(x, y, z, box.vehicleToBox, xb, yb, zb); // transform the dot to the box frame
+  applyTransform(x, y, z, box.vehicleToBox, xb, yb, zb);
   if (fabsf(xb) > box.halfSize[0] + margin) return false;
   if (fabsf(yb) > box.halfSize[1] + margin) return false;
   if (fabsf(zb) > box.halfSize[2] + margin) return false;
   return true;
 }
 
-// ===== Step 10: colour each dot from the camera photos =====
+// ===== Camera photos =====
 
-// A pinhole camera (no lens distortion). Camera frame as every frame here:
-// x right, y down, z forward = the looking direction.
-// Pixel (col, row) covers u in [col, col + 1) and v in [row, row + 1);
-// u grows right from the photo's left edge, v grows down from its top edge.
+// Pinhole camera, no lens distortion; camera frame x right, y down, z forward.
+// Pixel (col, row) covers u in [col, col + 1), v in [row, row + 1), from the top-left.
 struct CameraModel {
   int width, height;          // photo size, pixels
   float fx, fy;               // focal lengths, pixels
   float cx, cy;               // where the looking direction lands: pixels from the left and top edges
-  Transform vehicleToCamera;  // vehicle frame -> camera frame
+  Transform toCamera;         // vehicle -> camera for a photo, world -> camera for the viewer
 };
 
-// A dot nearer than this along the looking direction (metres), or behind the
-// camera, is not in the photo.
+// Dots nearer than this along z (metres), or behind, are not in the photo.
 const float cameraMinDepth = 0.1f;
 
-// A dot in the camera frame -> where it lands in the photo.
-// In:  the dot (camera frame, metres), the camera (fx, fy, cx, cy).
-// Out: u, v: column and row as decimals (pixel (col, row) = (floor u, floor v));
-//      true if the dot is in front of the camera (z > cameraMinDepth); u, v
-//      unset otherwise. Whether (u, v) is inside the photo is the caller's test.
+// Camera-frame dot (metres) -> u, v: column and row as decimals. False, u and v unset,
+// if z <= cameraMinDepth. Whether (u, v) is inside the photo is the caller's test.
 HD inline bool cameraToPixel(float x, float y, float z, const CameraModel& camera,
                              float& u, float& v)
 {
@@ -166,34 +208,6 @@ HD inline bool cameraToPixel(float x, float y, float z, const CameraModel& camer
   u = camera.fx * x / z + camera.cx;
   v = camera.fy * y / z + camera.cy;
   return true;
-}
-
-// ===== Step 11: lens distortion (for the pixel check and the photo export) =====
-
-// A camera's lens distortion, OpenCV's radial-tangential model:
-// radial k1, k2, k3; tangential p1, p2.
-struct LensDistortion {
-  float k1, k2, p1, p2, k3;
-};
-
-// A pinhole pixel (what cameraToPixel gives) -> where the real lens puts it.
-// In:  u, v: pinhole pixel; the camera (fx, fy, cx, cy) and its lens.
-// Out: ud, vd: the distorted pixel. With x = (u - cx) / fx, y = (v - cy) / fy,
-//      r2 = x^2 + y^2, radial = 1 + k1 r2 + k2 r2^2 + k3 r2^3:
-//        xd = x radial + 2 p1 x y + p2 (r2 + 2 x^2)
-//        yd = y radial + p1 (r2 + 2 y^2) + 2 p2 x y
-//      ud = fx xd + cx, vd = fy yd + cy.
-HD inline void distortPixel(float u, float v, const CameraModel& camera, const LensDistortion& lens,
-                            float& ud, float& vd)
-{
-  const float x = (u - camera.cx) / camera.fx;
-  const float y = (v - camera.cy) / camera.fy;
-  const float r2 = x * x + y * y;
-  const float radial = 1.0f + r2 * (lens.k1 + r2 * (lens.k2 + r2 * lens.k3));
-  const float xd = x * radial + 2.0f * lens.p1 * x * y + lens.p2 * (r2 + 2.0f * x * x);
-  const float yd = y * radial + lens.p1 * (r2 + 2.0f * y * y) + 2.0f * lens.p2 * x * y;
-  ud = camera.fx * xd + camera.cx;
-  vd = camera.fy * yd + camera.cy;
 }
 
 #endif

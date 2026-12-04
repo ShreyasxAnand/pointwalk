@@ -1,20 +1,5 @@
-// The step 8 check: do two frames, each placed in the world by its pose, agree?
-// Usage: check_held_out <converted folder> <frame F> <other frame K> [--static]
-// Puts frame K's returns in the world frame, draws them as a 360 depth
-// picture from frame F's sensor, then compares each of F's returns with the
-// picture's depth in the box its own dot lands in. Prints how far apart the
-// two frames are, how many boxes were compared, and the median difference
-// (absolute and signed) in cm. Normally started by run.py --check F --against K.
-// One frame against one, not against the whole merged cloud: a box that
-// keeps the nearest of ~200 frames' dots reads short (step 8 log).
-// --static (step 9): drop the dots inside moving objects' boxes in BOTH
-// frames first, as merge_drive --static does.
-// Motion compensation (default; --no-compensation turns it off): both frames'
-// dots go to their frame instant first (per-dot lidar_pose), as merge_drive
-// does. Frame F's side then compares each compensated dot's distance from F's
-// sensor at the frame instant (not the raw range, which was measured from
-// where the sensor was at that box's capture time). Off: the raw range, as before.
-// Exits with 1 on any error, after printing it to stderr.
+// Frame K's world dots as a 360 depth picture from frame F's sensor vs F's own ranges: median gap in cm.
+// Usage: check_held_out <converted folder> <frame F> <other frame K> [--static] [--no-compensation]
 
 #include <algorithm>  // nth_element
 #include <cerrno>     // errno, ERANGE
@@ -60,7 +45,7 @@ int main(int argc, char** argv) {
   bool staticScene = false, compensate = true;
   std::vector<const char*> args;   // everything but --static and --no-compensation
   for (int i = 1; i < argc; i++) {
-    if (std::string(argv[i]) == "--static") staticScene = true;
+    if (std::string(argv[i]) == "--static") staticScene = true;   // drop moving objects in both frames
     else if (std::string(argv[i]) == "--no-compensation") compensate = false;
     else args.push_back(argv[i]);
   }
@@ -99,7 +84,7 @@ int main(int argc, char** argv) {
   std::vector<std::vector<ObjectBox>> movingBoxesOfFrame;   // --static only
   int numMoving = 0, numObjects = 0;
   int droppedF = 0, droppedK = 0;
-  std::vector<Point> framePoints;   // F's dots, vehicle frame: for the drop, and (compensation) the distances
+  std::vector<Point> framePoints;   // F's dots, vehicle frame
   std::vector<Transform> captureToFrame;
   std::vector<Point> compensatedPoints;
   if (staticScene || compensate) {
@@ -129,7 +114,7 @@ int main(int argc, char** argv) {
                             (atFrame[1] - atOther[1]) * (atFrame[1] - atOther[1]) +
                             (atFrame[2] - atOther[2]) * (atFrame[2] - atOther[2]));
 
-  // ---- 2. Frame K in the world frame (as merge_drive does), drawn from F's sensor ----
+  // ---- 2. Frame K in the world frame, drawn from F's sensor ----
   RangeFrame otherFrame;
   std::vector<Point> vehiclePoints, worldPoints;
   if (!loadWaymoFrame(folder.c_str(), other, laser, otherFrame)) return 1;
@@ -167,7 +152,7 @@ int main(int argc, char** argv) {
       returns++;
       float xs, ys, zs, u, vv, distance;
       float measured = range;   // what the picture's depth is compared with
-      if (compensate) {         // the compensated dot, seen from F's sensor at the frame instant
+      if (compensate) {         // compensated dot's distance from F's sensor, not the raw range
         const Point& p = framePoints[row * sensor.W + col];
         applyTransform(p.x, p.y, p.z, vehicleToSensor, xs, ys, zs);
         sensorToPano(xs, ys, zs, panoW, panoH, u, vv, distance);

@@ -1,43 +1,31 @@
-# scene-viz
+# pointwalk
 
-A learning project: a point-cloud scene visualizer in CUDA. It starts from a
-synthetic scene (floor + sphere) rendered to a depth image with a z-buffer on
-both CPU and GPU, and grows toward a walkable scene built from aerial lidar,
-aerial imagery and 360 panoramas.
+A learning project: a point-cloud scene visualizer in CUDA. Waymo lidar and
+camera data become one coloured point cloud of a whole drive, and a GPU
+viewer lets you walk through it from a web page.
 
 ## Layout
 
-| Path | Contents |
+| Path | What |
 | --- | --- |
-| `src/` | CUDA sources (`.cu`) and shared C++ headers |
-| `tests/` | CPU-only tests, compiled locally with `g++` |
-| `viewer/` | The viewer's web server (`server.py`), its page (`index.html`), and the scripted walk (`replay.py`) |
-| `notebooks/launcher.ipynb` | One Colab cell: clone or pull, compile, run, display |
-| `notebooks/viewer.ipynb` | One Colab cell: compile, start the viewer, show its page |
-| `notebooks/replay.ipynb` | One Colab cell: play a fixed walk on the GPU machine, show a video and a timing chart |
+| `production/` | The project: lidar + camera → 3D point cloud, and 3D → 2D viewer. Stands alone: its own build script, tests and viewer server. See `production/README.md` |
+| `experiments/gsplat/` | Gaussian splatting with gsplat as a black box (frozen). Uses production; production does not use it |
+| `experiments/realplace/` | USGS aerial lidar side experiment (parked) |
+| `history/` | Steps 0–7 as first written: synthetic scene, first renderer, first Waymo reader, Colab notebooks |
+| `requirements.txt` | The Python env (`~/venvs/pointwalk`) |
 
-## Running
+## Quick start
 
-GPU code runs on Google Colab (T4), not locally.
+```sh
+source ~/venvs/pointwalk/bin/activate
+python production/run.py <segment> --merge --static --color
+production/nvcc.sh production/viewer.cu -o production/build/viewer
+python production/viewer/server.py --renderer production/build/viewer \
+    --scene production/output/<segment>/<segment>_world_static_color.bin --port 8000
+```
 
-1. Commit and push to the `dev` branch.
-2. Open `notebooks/launcher.ipynb` in Colab with a T4 GPU runtime.
-3. Run the single cell. It pulls `dev`, compiles each program in `src/` and
-   runs it from `build/`.
-
-## Walking around
-
-Open `notebooks/viewer.ipynb` in Colab (T4) and run its cell. It compiles
-`src/viewer.cu`, starts it behind a small web server, and shows a page: click
-the picture, then use W A S D, Q E and the arrow keys. How a key press changes
-the camera is `applyMove` in `src/move.h`.
-
-Compile with `tools/nvcc.sh <file.cu> -o <program>`; it holds every flag:
-`-O2 -gencode arch=compute_75,code=sm_75 -gencode arch=compute_89,code=sm_89
--fmad=false -Xcompiler -ffp-contract=off`. The two `-gencode` build machine
-code for a Tesla T4 (sm_75) and an NVIDIA L40S (sm_89). The last two stop the
-GPU and the CPU side from fusing multiply-add, which keeps CPU and GPU results
-identical bit for bit.
+Open `http://localhost:8000`, click the picture, then W A S D, Q E and the
+arrow keys.
 
 ## Branches
 

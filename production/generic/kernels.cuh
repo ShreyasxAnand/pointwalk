@@ -1,26 +1,61 @@
 #ifndef POINTWALK_GENERIC_KERNELS_CUH
 #define POINTWALK_GENERIC_KERNELS_CUH
 
-#include "geometry.h"   // panoMinDistance, sensorToPano, rangeMinReturn, Transform,
-                        // sphericalToSensor, applyTransform
+#include "geometry.h"   // Transform, CameraModel, Packed and the math
 #include "point.h"      // Point
 #include "color.h"      // Color
 
 // Every CUDA kernel, each with its own comment. Only .cu files include this.
 
-// ===== Step 4: 360 depth picture =====
+// ===== Draw the dots from a camera (two passes) =====
 
-// Keep the smaller of *address and val. Works for distances because a
-// positive float's bits sort the same way as the int with the same bits.
+// Pass 1, one thread per dot: keep the smallest packed (depth, dot) per pixel, so the nearest wins.
+// cam.toCamera is world -> camera. Fill notes (width * height) with packDepthIndex(1e30f, 0) first.
+__global__ void colorKernel(const Point* pts, int N, CameraModel cam, Packed* notes) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= N) return;
+
+  Point p = pts[i];
+  float xc, yc, zc;
+  applyTransform(p.x, p.y, p.z, cam.toCamera, xc, yc, zc);
+  float u, v;
+  if (!cameraToPixel(xc, yc, zc, cam, u, v)) return;         // behind, or nearer than cameraMinDepth
+
+  int px = (int)floorf(u);
+  int py = (int)floorf(v);
+  if (px < 0 || px >= cam.width || py < 0 || py >= cam.height) return;
+
+  int idx = py * cam.width + px;
+  Packed glued = packDepthIndex(zc, i);
+  if (glued >= notes[idx]) return; // early out: not nearer than the stored note
+  atomicMin(&notes[idx], glued);
+}
+
+// Pass 2, one thread per pixel: paint it the winning dot's colour, black if no dot landed.
+__global__ void resolveKernel(const Packed* notes, const Color* colors, int numBoxes, Color* image) {
+  int k = blockIdx.x * blockDim.x + threadIdx.x;
+  if (k >= numBoxes) return;
+
+  Packed note = notes[k];
+  if (unpackDepth(note) >= 1e29f) {                 // still 1e30: empty
+    image[k] = Color{0, 0, 0};
+    return;
+  }
+
+  unsigned int dot = unpackIndex(note);
+  image[k] = colors[dot];
+}
+
+// ===== 360 depth picture =====
+
+// Keep the smaller of *address and val. Works because a positive float's
+// bits sort the same way as the int with the same bits.
 __device__ void atomicMinFloat(float*address, float val) {
     atomicMin((int*)address, __float_as_int(val));
 }
 
-// Dots -> a 360 depth picture: each box keeps its nearest dot's distance.
-// In:  N dots, the world -> sensor transform, the picture's W and H.
-// Out: depth, W * H distances, row by row; the caller fills it with 1e30
-//      ("nothing here") first. Dots nearer than panoMinDistance are skipped.
-// One thread per dot; many dots can land in one box: atomicMinFloat.
+// Nearest distance (metres) per box of a W x H 360 picture, world dots seen from worldToSensor.
+// Fill depth (W * H, row by row) with 1e30 first. Dots nearer than panoMinDistance are skipped.
 __global__ void panoDepthKernel(const Point* pts, int N, Transform worldToSensor,
                                 int W, int H, float* depth) {
   int idx = blockIdx.x * blockDim.x + threadIdx.x;
@@ -28,9 +63,9 @@ __global__ void panoDepthKernel(const Point* pts, int N, Transform worldToSensor
   Point pt = pts[idx];
   float x, y, z;
   float u, v, distance;
-  applyTransform(pt.x, pt.y, pt.z, worldToSensor, x, y, z);   // world -> sensor
+  applyTransform(pt.x, pt.y, pt.z, worldToSensor, x, y, z);
   sensorToPano(x, y, z, W, H, u, v, distance);
-  if (distance < panoMinDistance) return;   // too close to be real: skip
+  if (distance < panoMinDistance) return;   // no direction: skip
   int col = static_cast<int>(u);
   int row = static_cast<int>(v);
   if (col == W) col = 0;
@@ -39,17 +74,15 @@ __global__ void panoDepthKernel(const Point* pts, int N, Transform worldToSensor
   atomicMinFloat(&depth[index], distance);
 }
 
-// ===== Step 7: unprojection, range image -> vehicle frame =====
+// ===== Range image -> vehicle frame =====
 
-// Range image -> one dot per box, in the vehicle frame (unprojection).
-// In:  the distance grid (H x W), a tilt per row, a turn per column, the mount.
-// Out: one dot per box, same order. Empty boxes become (0, 0, 0).
-// One thread per box, each writes only its own slot: no atomics.
+// Range image (H x W, a tilt per row, a turn per column) -> one vehicle-frame dot per box,
+// same order. Empty boxes become (0, 0, 0).
 __global__ void rangeToVehicleKernel(const float* ranges, int H, int W,
                                      const float* tiltOfRow, const float* turnOfColumn,
                                      Transform mount, Point* points) {
   const int box = blockIdx.x * blockDim.x + threadIdx.x;
-  if (box >= H * W) return;                                // the launch rounds up: extra thread
+  if (box >= H * W) return;                                // extra thread
   const float range = ranges[box];
   if (range <= rangeMinReturn) {
     points[box] = Point{0.0f, 0.0f, 0.0f};
@@ -66,16 +99,10 @@ __global__ void rangeToVehicleKernel(const float* ranges, int H, int W,
   points[box] = Point{xv, yv, zv};
 }
 
-// ===== Step 8: merge frames, vehicle frame -> world frame =====
+// ===== Vehicle frame -> world frame =====
 
-// Vehicle-frame dots -> world-frame dots, one per box.
-// In:  the dots from rangeToVehicleKernel, the ranges (which boxes are
-//      empty), one vehicle -> world transform per box, all numBoxes long.
-//      Floats: each t must already be small (world origin moved near the
-//      drive, in doubles on the CPU); a shift of ~15,000 m only steps in
-//      ~1 mm as a float.
-// Out: one dot per box in the world frame, same order. Empty boxes become (0, 0, 0).
-// One thread per box, each writes only its own slot: no atomics.
+// One vehicle -> world transform per box. Each t must already be small (origin near the drive):
+// at ~15,000 m a float only steps in ~1 mm. Empty boxes become (0, 0, 0).
 __global__ void vehicleToWorldKernel(const Point* vehiclePoints, const float* ranges,
                                      const Transform* vehicleToWorld, int numBoxes,
                                      Point* worldPoints) {
@@ -93,17 +120,10 @@ __global__ void vehicleToWorldKernel(const Point* vehiclePoints, const float* ra
   worldPoints[box] = Point{xw, yw, zw};
 }
 
-// ===== Step 9: static scene, drop dots inside moving objects' boxes =====
+// ===== Moving objects =====
 
-// Drop every dot that falls inside one of this frame's object boxes.
-// In:  vehiclePoints, numBoxes dots from rangeToVehicleKernel (one per range-image box);
-//      ranges, same order; objectBoxes, numObjectBoxes boxes of this frame,
-//      vehicle frame (the caller passes only moving objects); margin (metres)
-//      added to each half size (insideObjectBox).
-// Out: ranges: a dot with a return that is inside a grown box gets
-//      rangeMinReturn (no return). Every other entry is unchanged, including
-//      entries that had no return. Lengths unchanged.
-// One thread per dot, looping over the object boxes; each writes only its own slot: no atomics.
+// Set ranges[box] to rangeMinReturn (no return) for a dot inside any object box grown by
+// margin (metres). Pass only moving objects' boxes, vehicle frame. Other entries unchanged.
 __global__ void dropInObjectBoxesKernel(const Point* vehiclePoints, float* ranges, int numBoxes,
                                         const ObjectBox* objectBoxes, int numObjectBoxes,
                                         float margin) {
@@ -120,18 +140,10 @@ __global__ void dropInObjectBoxesKernel(const Point* vehiclePoints, float* range
   }
 }
 
-// ===== Step 10: colour each dot from the camera photos =====
+// ===== Camera photos =====
 
-// Colour the dots one photo sees.
-// In:  vehiclePoints, ranges, numBoxes (one per range-image box); camera
-//      (vehicleToCamera, fx, fy, cx, cy, width, height); pixels:
-//      camera.width * camera.height colours, row by row (pixel (col, row) at
-//      row * width + col).
-// Out: colors: a dot with a return, in front of the camera (cameraToPixel),
-//      whose pixel (floor u, floor v) is inside the photo gets that pixel's
-//      colour. Every other entry is unchanged. One launch per photo: a later
-//      launch overwrites an earlier one where photos overlap.
-// One thread per dot; each writes only its own slot: no atomics.
+// Give each dot with a return whose pixel is inside this photo that pixel's colour; others unchanged.
+// camera.toCamera is vehicle -> camera. One launch per photo: later photos overwrite earlier ones.
 __global__ void colorFromPhotoKernel(const Point* vehiclePoints, const float* ranges, int numBoxes,
                                      CameraModel camera, const Color* pixels, Color* colors) {
   const int box = blockIdx.x * blockDim.x + threadIdx.x;
@@ -139,7 +151,7 @@ __global__ void colorFromPhotoKernel(const Point* vehiclePoints, const float* ra
   if (ranges[box] <= rangeMinReturn) return;
   const Point vehiclePoint = vehiclePoints[box];
   float xc, yc, zc;
-  applyTransform(vehiclePoint.x, vehiclePoint.y, vehiclePoint.z, camera.vehicleToCamera, xc, yc, zc);
+  applyTransform(vehiclePoint.x, vehiclePoint.y, vehiclePoint.z, camera.toCamera, xc, yc, zc);
   float u, v;
   if (!cameraToPixel(xc, yc, zc, camera, u, v)) return;
   if (u < 0 || u >= camera.width || v < 0 || v >= camera.height) return;

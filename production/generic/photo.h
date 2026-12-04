@@ -4,13 +4,12 @@
 #include <vector>
 #include "color.h"   // Color
 
-// ===== Step 10: colour each dot from the camera photos =====
+// ===== Camera photos =====
 
 // One camera's photo at one frame, already decoded.
 struct Photo {
   int width, height;           // pixels
-  std::vector<Color> pixels;   // width * height colours, row by row:
-                               // pixel (col, row) at row * width + col, row 0 at the top
+  std::vector<Color> pixels;   // pixel (col, row) at row * width + col, row 0 at the top
 };
 
 // Where a reference (the dataset itself) says a range-image box lands in a photo.

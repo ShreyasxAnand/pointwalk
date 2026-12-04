@@ -7,27 +7,24 @@
 #include <vector>
 #include "color.h"           // Color
 #include "geometry.h"        // Transform, ObjectBox, CameraModel
-#include "kernels.cuh"       // rangeToVehicleKernel, vehicleToWorldKernel, dropInObjectBoxesKernel,
-                             // colorFromPhotoKernel
+#include "kernels.cuh"       // the kernels these functions launch
 #include "photo.h"           // Photo
 #include "point.h"           // Point
 #include "range_image.h"     // SensorModel, RangeFrame
 
 // Host functions that run a kernel: allocate, copy in, launch, copy back, free.
-// Only .cu files include this.
+// Only .cu files include this. Each returns false, with a message, on a bad size.
 
 // Exit with a message if a CUDA call fails (CUDA errors are otherwise silent).
 #define CHECK(call) do { cudaError_t e = (call); if (e != cudaSuccess) { \
   fprintf(stderr, "CUDA error: %s (%s line %d)\n", cudaGetErrorString(e), __FILE__, __LINE__); exit(1); } } while (0)
 
-// ===== Step 4: 360 depth picture =====
+// ===== 360 depth picture =====
 
-// Dots -> a 360 depth picture, on the GPU: each box keeps its nearest dot.
-// In:  pts (any frame), worldToSensor (that frame -> the sensor), the picture's W and H.
-// Out: depth, W * H distances (metres), row by row; panoEmpty where no dot landed.
-//      false, with a message, if a size is wrong; depth is then not changed.
-const float panoEmpty = 1e30f;   // "nothing here": larger than any real distance
+const float panoEmpty = 1e30f;   // no dot here: larger than any real distance
 
+// Nearest distance (metres) per box of a W x H 360 picture of pts, seen through worldToSensor.
+// Row by row, panoEmpty where no dot landed. On false, depth is unchanged.
 inline bool panoDepthGPU(const std::vector<Point>& pts, const Transform& worldToSensor,
                          int W, int H, std::vector<float>& depth) {
   if (W <= 0 || H <= 0) {
@@ -62,12 +59,10 @@ inline bool panoDepthGPU(const std::vector<Point>& pts, const Transform& worldTo
   return true;
 }
 
-// ===== Step 7: unprojection, range image -> vehicle frame =====
+// ===== Range image -> vehicle frame =====
 
-// Range image -> one dot per box, in the vehicle frame, on the GPU.
-// In:  the sensor (H x W, tilts, turns, mount), one frame (H x W ranges and colours).
-// Out: boxPoints, one Point per box, same order. Empty boxes become (0, 0, 0).
-//      false, with a message, if a size is wrong; boxPoints is then not changed.
+// One vehicle-frame dot per box, same order; empty boxes become (0, 0, 0).
+// On false, boxPoints is unchanged.
 inline bool rangeToVehicleGPU(const SensorModel& sensor, const RangeFrame& frame,
                               std::vector<Point>& boxPoints) {
   const int H = sensor.H, W = sensor.W;
@@ -125,13 +120,10 @@ inline bool rangeToVehicleGPU(const SensorModel& sensor, const RangeFrame& frame
   return true;
 }
 
-// ===== Step 8: merge frames, vehicle frame -> world frame =====
+// ===== Vehicle frame -> world frame =====
 
-// Vehicle-frame dots -> world-frame dots, one per box, on the GPU.
-// In:  vehiclePoints (from rangeToVehicleGPU), ranges (which boxes are empty),
-//      one vehicle -> world Transform per box; all three the same length.
-// Out: worldPoints, one Point per box, same order. Empty boxes become (0, 0, 0).
-//      false, with a message, if a size is wrong; worldPoints is then not changed.
+// One vehicle -> world Transform per box; all inputs the same length. Empty boxes become (0, 0, 0).
+// On false, worldPoints is unchanged.
 inline bool vehicleToWorldGPU(const std::vector<Point>& vehiclePoints, const std::vector<float>& ranges,
                               const std::vector<Transform>& vehicleToWorld,
                               std::vector<Point>& worldPoints) {
@@ -182,16 +174,10 @@ inline bool vehicleToWorldGPU(const std::vector<Point>& vehiclePoints, const std
   return true;
 }
 
-// ===== Step 9: static scene, drop dots inside moving objects' boxes =====
+// ===== Moving objects =====
 
-// Drop the dots that fall inside one frame's object boxes, on the GPU.
-// In:  vehiclePoints (from rangeToVehicleGPU, one per range-image box);
-//      objectBoxes, this frame's boxes (vehicle frame); margin (metres).
-// In/Out: ranges, as long as vehiclePoints: a dot with a return inside a grown
-//      box gets rangeMinReturn; every other entry is unchanged. Length unchanged.
-// Zero object boxes: true, nothing is sent to the GPU, ranges unchanged.
-// false, with a message, if a size is wrong (checked first, even with zero
-// object boxes); ranges is then not changed.
+// Set ranges to rangeMinReturn for dots inside a grown object box (vehicle frame, margin in metres).
+// Sizes are checked even with zero boxes, which then launch nothing. On false, ranges is unchanged.
 inline bool dropInObjectBoxesGPU(const std::vector<Point>& vehiclePoints,
                                  const std::vector<ObjectBox>& objectBoxes, float margin,
                                  std::vector<float>& ranges) {
@@ -236,18 +222,10 @@ inline bool dropInObjectBoxesGPU(const std::vector<Point>& vehiclePoints,
   return true;
 }
 
-// ===== Step 10: colour each dot from the camera photos =====
+// ===== Camera photos =====
 
-// Colour one frame's dots from its photos, on the GPU: one launch per camera,
-// in the order given (a later camera wins where photos overlap).
-// In:  vehiclePoints (from rangeToVehicleGPU), ranges (which boxes have a
-//      return), all the same length; cameras and photos, one photo per camera,
-//      photos[k] the size cameras[k] says.
-// In/Out: colors, one per dot: a dot a camera sees gets that pixel's colour;
-//      the others keep theirs.
-// Zero cameras: true, nothing is sent to the GPU, colors unchanged.
-// false, with a message, if a size is wrong (checked first, even with zero
-// cameras); colors is then not changed.
+// Colour each dot a camera sees from its photo, one launch per camera in order (later wins).
+// Sizes are checked even with zero cameras, which then launch nothing. On false, colors is unchanged.
 inline bool colorFromPhotosGPU(const std::vector<Point>& vehiclePoints, const std::vector<float>& ranges,
                                const std::vector<CameraModel>& cameras, const std::vector<Photo>& photos,
                                std::vector<Color>& colors) {

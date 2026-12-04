@@ -1,16 +1,6 @@
-"""Print what is really in one Waymo v2 segment, to check DATA_FORMAT.md against.
+"""Print the real columns, shapes and first-frame values of one Waymo v2 segment.
 
-    python inspect_segment.py --input <folder> --segment <id>
-    python inspect_segment.py --input <folder>              (lists some segment ids)
-
-<folder> holds lidar/, lidar_calibration/ and vehicle_pose/. It can be a local
-folder, gs://... or s3://...
-
-It reads the small tables whole, and from the big lidar table only the keys,
-the shapes and the first frame's values.
-
-(Named inspect_segment.py, not inspect.py: a file called inspect.py would hide
-Python's own "inspect" module from pandas.)
+    python inspect_segment.py --input <folder|gs://...> [--segment <id>]   (no --segment: list ids)
 """
 
 import argparse
@@ -110,7 +100,6 @@ def inspect_lidar(fs, root, segment, pose_stamps):
             print(f"     laser {laser}: {values.size} values, {values.dtype}, {fits}")
             if values.size == H * W * C:
                 image = values.reshape(H, W, C)
-                # The same two lines io/waymo/read_frame.cpp prints, to compare by eye.
                 shown = min(W, 8)
                 first = " ".join(f"{x:.4f}" for x in image[0, :shown, 0])
                 print(f"       first {shown} ranges (channel 0, row 0, columns 0 to {shown - 1}): {first}")

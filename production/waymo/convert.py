@@ -1,32 +1,6 @@
-"""Convert one Waymo Open Dataset v2 segment from Parquet to plain binary files.
+"""Convert one Waymo v2 segment from Parquet to plain binary files, numbers unchanged (DATA_FORMAT.md).
 
-    python convert.py --input <folder> --segment <id> --out <dir>
-    python convert.py --input <folder> --segment <id> --out <dir> --frames 3
-
-<folder> holds lidar/, lidar_calibration/, lidar_pose/, lidar_box/,
-camera_image/, camera_calibration/, lidar_camera_projection/ and
-vehicle_pose/. It can be a local folder, gs://... or s3://...
-
-What gets written (the byte layout is in DATA_FORMAT.md):
-
-    <out>/calibration.bin                    every laser: extrinsic, beam inclinations
-    <out>/poses.bin                          every frame: timestamp, vehicle pose
-    <out>/boxes.bin                          every labelled object box of every frame
-    <out>/camera_calibration.bin             every camera: intrinsics, extrinsic, size
-    <out>/range/frame0000_laser1.bin         one range image: first return, all channels
-    <out>/range/frame0000_laser2.bin         ...
-    <out>/range/frame0000_laser1_pose.bin    one per-box pose image (top laser only)
-    <out>/range/frame0000_laser1_campix.bin  Waymo's pixel per range-image box (top laser only)
-    <out>/camera/frame0000_camera1.bin       one photo, decoded to RGB, with its pose and times
-
-No number is changed on the way: same order, same axes, same units as Waymo
-stores them. This file does no geometry. The one exception: photos are
-decoded from JPEG (PIL) to plain RGB; the pixels are PIL's decoding.
-
---frames N writes range images, per-box poses, Waymo's pixels and photos for
-the first N frames only (frame numbers 0 to N - 1). calibration.bin,
-poses.bin, boxes.bin and camera_calibration.bin are small and are always
-written whole.
+    python convert.py --input <folder|gs://...|s3://...> --segment <id> --out <dir> [--frames N]
 """
 
 import argparse
@@ -56,8 +30,7 @@ def write_calibration(fs, root, segment, out_dir):
             extrinsic = np.asarray(row[wod.CALIB_EXTRINSIC], dtype="<f8")
             if extrinsic.size != 16:
                 raise SystemExit(f"laser {row[wod.KEY_LASER]}: extrinsic has {extrinsic.size} numbers, expected 16")
-            # Only some lasers carry a table of beam angles. The others have null
-            # here and give just a smallest and a largest angle.
+            # Lasers without a beam table have null here (only min and max).
             values = row[wod.CALIB_BEAM_VALUES]
             beams = np.zeros(0, dtype="<f8") if values is None else np.asarray(values, dtype="<f8")
             f.write(struct.pack("<ii", int(row[wod.KEY_LASER]), beams.size))
@@ -137,11 +110,8 @@ def write_camera_calibration(fs, root, segment, out_dir):
 
 
 def write_photos(fs, root, segment, out_dir, frame_of, sizes, max_frames=None):
-    """Write one decoded photo per (frame, camera). Returns the pairs written and the byte total.
-
-    One row (one JPEG) is in memory at a time. A photo must decode to RGB at
-    the size its calibration gives.
-    """
+    """Write one decoded RGB photo per (frame, camera), at its calibrated size.
+    Returns the pairs written and the byte total."""
     path = wod.require_table(fs, root, "camera_image", segment)
     photo_dir = os.path.join(out_dir, "camera")
     os.makedirs(photo_dir, exist_ok=True)
@@ -190,9 +160,7 @@ def write_photos(fs, root, segment, out_dir, frame_of, sizes, max_frames=None):
 
 def write_camera_pixels(fs, root, segment, out_dir, frame_of, max_frames=None, laser=1):
     """Write Waymo's pixel per range-image box, one file per frame, top laser only.
-
-    Returns the frames written and the byte total. Same reading and stopping as write_lidar_poses.
-    """
+    Returns the frames written and the byte total."""
     path = wod.require_table(fs, root, "lidar_camera_projection", segment)
     range_dir = os.path.join(out_dir, "range")
     os.makedirs(range_dir, exist_ok=True)
@@ -230,11 +198,8 @@ def write_camera_pixels(fs, root, segment, out_dir, frame_of, max_frames=None, l
 
 
 def write_range_images(fs, root, segment, out_dir, frame_of, lasers, max_frames=None):
-    """Write one file per (frame, laser). Returns {laser: (H, W, C)}, the pairs written and the byte total.
-
-    max_frames: write only frames 0 to max_frames - 1, and stop reading the
-    lidar table as soon as all of those are written. None means every frame.
-    """
+    """Write one range image per (frame, laser), frames below max_frames (None: all).
+    Returns {laser: (H, W, C)}, the pairs written and the byte total."""
     path = wod.require_table(fs, root, "lidar", segment)
     range_dir = os.path.join(out_dir, "range")
     os.makedirs(range_dir, exist_ok=True)
@@ -247,8 +212,7 @@ def write_range_images(fs, root, segment, out_dir, frame_of, lasers, max_frames=
     wanted = num_frames * len(lasers)   # how many files there will be when nothing is missing
     with fs.open(path, "rb") as source:
         parquet = pq.ParquetFile(source)
-        # batch_size=1: one row, which is one laser of one frame, is in memory
-        # at a time. Only the four columns above are read from the file.
+        # One row (one laser of one frame) in memory at a time.
         for batch in parquet.iter_batches(batch_size=1, columns=columns):
             timestamp = batch.column(wod.KEY_TIMESTAMP)[0].as_py()
             laser = batch.column(wod.KEY_LASER)[0].as_py()
@@ -279,15 +243,13 @@ def write_range_images(fs, root, segment, out_dir, frame_of, lasers, max_frames=
             if laser == min(shapes) and frame % 20 == 0:
                 print(f"  frame {frame} of {num_frames}", flush=True)
             if max_frames is not None and len(written) >= wanted:
-                break   # everything asked for is written: do not read the rest of the table
+                break   # everything asked for is written
     return shapes, written, total_bytes
 
 
 def write_lidar_poses(fs, root, segment, out_dir, frame_of, max_frames=None):
-    """Write one per-box pose file per (frame, laser) in lidar_pose. Returns the pairs written and the byte total.
-
-    Same reading and stopping as write_range_images. Waymo has rows for the top laser only.
-    """
+    """Write one per-box pose file per (frame, laser); Waymo has the top laser only.
+    Returns the pairs written and the byte total."""
     path = wod.require_table(fs, root, "lidar_pose", segment)
     range_dir = os.path.join(out_dir, "range")
     os.makedirs(range_dir, exist_ok=True)
@@ -323,7 +285,7 @@ def write_lidar_poses(fs, root, segment, out_dir, frame_of, max_frames=None):
                 f.write(values.tobytes())
             total_bytes += 36 + values.nbytes
             if max_frames is not None and len(written) >= num_frames:
-                break   # one laser has poses: everything asked for is written
+                break   # everything asked for is written
     return written, total_bytes
 
 
@@ -386,7 +348,7 @@ def main():
     if missing_photos:
         print(f"WARNING: {len(missing_photos)} (frame, camera) pairs have no photo, first: {missing_photos[:5]}")
 
-    # Say so if the three tables disagree about which frames and lasers exist.
+    # Warn if the tables disagree about which frames and lasers exist.
     missing = [(frame, laser) for frame in range(num_frames) for laser in lasers
                if (frame, laser) not in written]
     if missing:

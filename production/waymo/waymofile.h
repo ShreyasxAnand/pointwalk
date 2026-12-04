@@ -1,29 +1,8 @@
 #ifndef WAYMOFILE_H
 #define WAYMOFILE_H
 
-// Readers for the eight kinds of file that waymo/convert.py writes:
-//   range/frameFFFF_laserL.bin        one range image          -> readWaymoRange
-//   range/frameFFFF_laserL_pose.bin   one per-box pose image   -> readWaymoLidarPose
-//   calibration.bin                   every laser's calibration -> readWaymoCalibration
-//   poses.bin                         every frame's vehicle pose -> readWaymoPoses
-//   boxes.bin                         every labelled object box  -> readWaymoBoxes
-//   camera_calibration.bin            every camera's calibration -> readWaymoCameraCalibration
-//   camera/frameFFFF_cameraC.bin      one decoded photo           -> readWaymoPhoto
-//   range/frameFFFF_laserL_campix.bin Waymo's pixel per box       -> readWaymoCameraPixels
-// The byte layout is in waymo/DATA_FORMAT.md, part 2. Plain C++, no CUDA in here.
-//
-// RAW ON PURPOSE. These hand back the numbers exactly as they are in the file:
-// Waymo's row order, Waymo's column order, Waymo's axes, the beam table in
-// Waymo's stored order, matrices as 16 doubles read row by row. Nothing is
-// reordered, flipped or turned into angles here. That is the adapter's job.
-//
-// Every reader checks the 8 letters at the start, the sizes in the header and
-// the size of the file. On any problem it prints one line to stderr saying
-// which file and what is wrong, and returns false. Nothing it returned before
-// the false may be used.
-//
-// The files are little-endian, which is the byte order of x86 and ARM
-// machines, so the numbers are read straight into int, float and double.
+// Raw readers for the files convert.py writes (layout: DATA_FORMAT.md), numbers as stored, Waymo axes.
+// Little-endian. Each checks magic and sizes; on a problem prints one line and returns false.
 
 #include <cstdio>
 #include <cstring>
@@ -39,10 +18,8 @@ struct WaymoRangeImage {
   int frame;                   // frame number: place in time order, from 0
   int laser;                   // Waymo's laser name, 1 to 5
   int H, W, C;                 // rows, columns, numbers per box
-  std::vector<float> values;   // H * W * C numbers, in the file's order:
-                               //   channel c of the box at (row, col) is
-                               //   values[(row * W + col) * C + c]
-                               // A box with no return holds -1.
+  std::vector<float> values;   // channel c of box (row, col) at (row * W + col) * C + c;
+                               // -1 for no return
 };
 
 // One laser's calibration.
@@ -50,9 +27,8 @@ struct WaymoLaserCalibration {
   int laser;                        // Waymo's laser name, 1 to 5
   double extrinsic[16];             // 4x4 matrix, read row by row
   double beamMin, beamMax;          // smallest and largest beam angle, radians
-  std::vector<double> beamValues;   // the beam angle table in Waymo's stored
-                                    // order, radians. EMPTY when Waymo gives
-                                    // no table for this laser.
+  std::vector<double> beamValues;   // beam angles in Waymo's order, radians;
+                                    // empty when Waymo gives no table
 };
 
 // One frame's vehicle pose.
@@ -61,21 +37,17 @@ struct WaymoPose {
   double vehicleToWorld[16];  // 4x4 matrix, read row by row
 };
 
-// One per-box pose image: where the vehicle was when each box of one range
-// image was measured (top laser only).
+// Per range-image box, the vehicle -> world pose when that box was measured (top laser only).
 struct WaymoLidarPose {
   long long timestamp;         // the frame's time, in microseconds
   int frame;                   // frame number: place in time order, from 0
   int laser;                   // Waymo's laser name (1)
   int H, W, C;                 // rows, columns, numbers per box (6)
-  std::vector<float> values;   // H * W * 6 numbers, box (row, col) at
-                               //   values[(row * W + col) * 6 + c], c: roll, pitch,
-                               //   yaw (radians), x, y, z (metres), vehicle -> world.
-                               // A box with no return holds six zeros.
+  std::vector<float> values;   // (row * W + col) * 6 + c: roll, pitch, yaw (rad), x, y, z (m);
+                               // six zeros for no return
 };
 
-// One labelled object box at one frame (one row of Waymo's lidar_box table).
-// Vehicle frame of that frame, Waymo axes (x forward, y left, z up).
+// One labelled object box at one frame, vehicle frame, Waymo axes (x forward, y left, z up).
 struct WaymoBox {
   long long timestamp;          // the frame's time, in microseconds
   int frame;                    // frame number: place in time order, from 0
@@ -94,7 +66,7 @@ struct WaymoCameraCalibration {
   int width, height;            // photo size, pixels
   int shutterDirection;         // Waymo's rolling_shutter_direction
   double f_u, f_v, c_u, c_v;    // intrinsics, pixels
-  double k1, k2, p1, p2, k3;    // lens distortion (unused in step 10 version 1)
+  double k1, k2, p1, p2, k3;    // lens distortion
   double extrinsic[16];         // camera -> vehicle, 4x4 row by row, Waymo axes
                                 // (camera frame: x = looking direction, y left, z up)
 };
@@ -122,10 +94,9 @@ struct WaymoCameraPixels {
                                // c: camera, x, y, second camera, x, y (camera 0: none)
 };
 
-// ---- helpers used only in this file ----
+// ---- helpers ----
 
-// Print "which file: what is wrong" and return false, so a reader can write
-// "return waymoFail(...)".
+// Close f, print "path: what" and return false.
 inline bool waymoFail(FILE* f, const char* path, const char* what) {
   if (f) fclose(f);
   fprintf(stderr, "waymo file error: %s: %s\n", path, what);
@@ -140,11 +111,9 @@ inline long long waymoFileSize(FILE* f) {
   return size;
 }
 
-// ---- the four readers ----
+// ---- readers ----
 
-// Read one range image file. Returns false (after printing why) if the file is
-// missing, is not a range image file, has impossible sizes, or is not exactly
-// as long as its header says.
+// One range image file (range/frameFFFF_laserL.bin).
 inline bool readWaymoRange(const char* path, WaymoRangeImage& image) {
   const long long headerBytes = 36;
   char why[200];
@@ -190,8 +159,7 @@ inline bool readWaymoRange(const char* path, WaymoRangeImage& image) {
   return true;
 }
 
-// Read calibration.bin: one entry per laser, in the file's order (smallest
-// laser name first). Returns false (after printing why) on any problem.
+// calibration.bin: one entry per laser, smallest laser name first.
 inline bool readWaymoCalibration(const char* path, std::vector<WaymoLaserCalibration>& lasers) {
   const long long headerBytes = 12;
   const long long fixedBytesPerLaser = 4 + 4 + 16 * 8 + 8 + 8;   // name, N, matrix, min, max
@@ -254,8 +222,7 @@ inline bool readWaymoCalibration(const char* path, std::vector<WaymoLaserCalibra
   return true;
 }
 
-// Read poses.bin: one entry per frame, in time order, so poses[k] belongs to
-// frame number k. Returns false (after printing why) on any problem.
+// poses.bin: one entry per frame in time order; poses[k] is frame k.
 inline bool readWaymoPoses(const char* path, std::vector<WaymoPose>& poses) {
   const long long headerBytes = 12;
   const long long bytesPerFrame = 8 + 16 * 8;   // timestamp, matrix
@@ -299,11 +266,7 @@ inline bool readWaymoPoses(const char* path, std::vector<WaymoPose>& poses) {
   return true;
 }
 
-// Read one per-box pose file (range/frameFFFF_laserL_pose.bin).
-// In:  the path.
-// Out: pose, numbers as stored; false (after printing why) if the file is
-//      missing, is not a pose file, has impossible sizes, C is not 6, or it is
-//      not exactly as long as its header says.
+// One per-box pose file (range/frameFFFF_laserL_pose.bin); C must be 6.
 inline bool readWaymoLidarPose(const char* path, WaymoLidarPose& pose) {
   const long long headerBytes = 36;
   char why[200];
@@ -347,10 +310,7 @@ inline bool readWaymoLidarPose(const char* path, WaymoLidarPose& pose) {
   return true;
 }
 
-// Read boxes.bin: every labelled object box, sorted by frame, then object id.
-// In:  the path.
-// Out: boxes, numbers as stored; false (after printing why) if the file is
-//      missing, is not a boxes file, an entry does not fit, or bytes are left over.
+// boxes.bin: every labelled object box, sorted by frame, then object id.
 inline bool readWaymoBoxes(const char* path, std::vector<WaymoBox>& boxes) {
   const long long headerBytes = 12;
   const long long fixedBytesPerBox = 8 + 4 + 4 + 4 + 7 * 8 + 8 + 8;   // all but the id's letters
@@ -416,9 +376,7 @@ inline bool readWaymoBoxes(const char* path, std::vector<WaymoBox>& boxes) {
   return true;
 }
 
-// Read camera_calibration.bin: one entry per camera, smallest name first.
-// In:  the path.
-// Out: cameras; false (after printing why) on any problem.
+// camera_calibration.bin: one entry per camera, smallest name first.
 inline bool readWaymoCameraCalibration(const char* path, std::vector<WaymoCameraCalibration>& cameras) {
   const long long headerBytes = 12;
   const long long bytesPerCamera = 4 * 4 + 9 * 8 + 16 * 8;
@@ -457,13 +415,7 @@ inline bool readWaymoCameraCalibration(const char* path, std::vector<WaymoCamera
   return true;
 }
 
-// Read one photo file (camera/frameFFFF_cameraC.bin).
-// In:  the path.
-// Out: photo, bytes as stored; false (after printing why) if the file is
-//      missing, is not a photo file, has impossible sizes, or is not exactly
-//      as long as its header says.
-// Read only a photo file's header (everything but the pixels; photo.rgb is left empty).
-// Same checks as readWaymoPhoto except the pixel count against the file size.
+// A photo file's header only; photo.rgb is left empty. Does not check the file size.
 inline bool readWaymoPhotoHeader(const char* path, WaymoPhoto& photo) {
   const long long headerBytes = 8 + 8 + 5 * 4 + 16 * 8 + 4 * 8;   // 196
   FILE* f = fopen(path, "rb");
@@ -491,6 +443,7 @@ inline bool readWaymoPhotoHeader(const char* path, WaymoPhoto& photo) {
   return true;
 }
 
+// One photo file (camera/frameFFFF_cameraC.bin): RGB bytes, row 0 at the top.
 inline bool readWaymoPhoto(const char* path, WaymoPhoto& photo) {
   const long long headerBytes = 8 + 8 + 5 * 4 + 16 * 8 + 4 * 8;   // 196
   char why[200];
@@ -537,11 +490,7 @@ inline bool readWaymoPhoto(const char* path, WaymoPhoto& photo) {
   return true;
 }
 
-// Read one Waymo pixel file (range/frameFFFF_laserL_campix.bin).
-// In:  the path.
-// Out: pixels, numbers as stored; false (after printing why) if the file is
-//      missing, is not a pixel file, C is not 6, or it is not exactly as long
-//      as its header says.
+// One Waymo pixel file (range/frameFFFF_laserL_campix.bin); C must be 6.
 inline bool readWaymoCameraPixels(const char* path, WaymoCameraPixels& pixels) {
   const long long headerBytes = 36;
   char why[200];

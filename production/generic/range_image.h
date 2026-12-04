@@ -6,10 +6,9 @@
 #include "geometry.h"   // Transform; axes, angle signs and grid order
 
 // A range image split in two: what is fixed for a drive, and what each frame
-// brings. Conventions (axes, tilt and turn signs, row-by-row grids) are the
-// ones at the top of geometry.h.
+// brings. Axes and angle signs: top of geometry.h.
 
-// ===== Step 7: unprojection, range image -> vehicle frame =====
+// ===== Range image -> vehicle frame =====
 
 // One laser: fixed for a drive.
 struct SensorModel {
@@ -22,8 +21,7 @@ struct SensorModel {
 // One laser's picture at one moment: one per frame.
 struct RangeFrame {
   int H, W;                     // rows, columns
-  std::vector<float> ranges;    // H * W distances (metres), box (row, col) at row * W + col;
-                                // at or below rangeMinReturn: no return
+  std::vector<float> ranges;    // metres, box (row, col) at row * W + col; <= rangeMinReturn: no return
   std::vector<Color> colors;    // H * W colours, one per box, same order
 };
 

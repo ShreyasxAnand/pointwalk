@@ -1,20 +1,5 @@
-// The step 10 check: does our projection put each dot where Waymo says it lands?
-// Usage: check_camera_pixels <converted folder> <frame> [--distort] [--no-compensation]
-// Motion compensation does not apply here: step 10 colours the raw dots (vehicle
-// frame at capture time) with the mount alone (the user's choice, 2026-11-29).
-// --no-compensation is accepted, so run.py can pass it, and changes nothing.
-// For every return of the top laser in that frame, and each camera Waymo
-// lists for it (lidar_camera_projection: up to two), our (u, v) from
-// cameraToPixel against Waymo's (x, y). Prints, in pixels: the median error
-// per camera and overall; the signed medians of (u - x) and (v - y); the
-// median in three bands by how far Waymo's pixel is from the photo centre
-// (inner, middle, outer third of the half diagonal); and the overall median
-// against the user's limit (3 px, judged at frame 150, where the car is still).
-// Our version 1 has no lens distortion and no rolling shutter; Waymo's pixels
-// are whole numbers. All three show up in the error.
-// --distort (step 11): our pixel goes through the lens distortion (distortPixel,
-// Waymo's k1 k2 p1 p2 k3) before the comparison, to test that distortion model.
-// Normally started by run.py --pixel-check F. Exits with 1 on an error, 0 otherwise.
+// Our camera pixel per dot vs Waymo's lidar_camera_projection: median px, signed, by distance from centre.
+// Usage: check_camera_pixels <converted folder> <frame> [--no-compensation]   (flag accepted, has no effect)
 
 #include <algorithm>  // nth_element
 #include <cerrno>     // errno, ERANGE
@@ -30,10 +15,10 @@
 #include "generic/range_image.h"        // SensorModel, RangeFrame
 #include "generic/launch.cuh"           // rangeToVehicleGPU, vehicleToWorldGPU, CHECK
 #include "adapters/waymo_frame.h"       // loadWaymoSensor, loadWaymoFrame, loadWaymoCameras,
-                                        // loadWaymoReferencePixels, loadWaymoLensDistortions
+                                        // loadWaymoReferencePixels
 
 const int laser = 1;              // the top laser: the only one with Waymo pixels converted
-const float limitPixels = 3.0f;   // set by the user, 2026-11-28, for frame 150
+const float limitPixels = 3.0f;   // judged at frame 150, where the car is still
 
 // The middle value (the lower of the two middles for an even count); reorders values.
 float median(std::vector<float>& values) {
@@ -43,14 +28,13 @@ float median(std::vector<float>& values) {
 }
 
 int main(int argc, char** argv) {
-  bool distort = false, compensate = true, badFlag = argc < 3;
+  bool compensate = true, badFlag = argc < 3;
   for (int i = 3; i < argc; i++) {
-    if (std::string(argv[i]) == "--distort") distort = true;
-    else if (std::string(argv[i]) == "--no-compensation") compensate = false;
+    if (std::string(argv[i]) == "--no-compensation") compensate = false;
     else badFlag = true;
   }
   if (badFlag) {
-    fprintf(stderr, "usage: %s <converted folder> <frame> [--distort] [--no-compensation]\n", argv[0]);
+    fprintf(stderr, "usage: %s <converted folder> <frame> [--no-compensation]\n", argv[0]);
     return 1;
   }
   const std::string folder = argv[1];
@@ -76,8 +60,6 @@ int main(int argc, char** argv) {
   if (!loadWaymoFrame(folder.c_str(), frame, laser, rangeFrame)) return 1;
   if (!rangeToVehicleGPU(sensor, rangeFrame, vehiclePoints)) return 1;
   if (!loadWaymoCameras(folder.c_str(), cameras, cameraNames)) return 1;
-  std::vector<LensDistortion> lenses;
-  if (distort && !loadWaymoLensDistortions(folder.c_str(), cameraNames, lenses)) return 1;
   if (!loadWaymoReferencePixels(folder.c_str(), frame, laser, cameraNames, reference, H, W)) return 1;
   if (H != sensor.H || W != sensor.W) {
     fprintf(stderr, "Waymo's pixels are for a %d x %d range image, the sensor is %d x %d\n", H, W, sensor.H, sensor.W);
@@ -96,12 +78,11 @@ int main(int argc, char** argv) {
       if (ref.camera < 0) continue;
       const CameraModel& cam = cameras[ref.camera];
       float x, y, z, u, v;
-      applyTransform(vehiclePoints[box].x, vehiclePoints[box].y, vehiclePoints[box].z, cam.vehicleToCamera, x, y, z);
+      applyTransform(vehiclePoints[box].x, vehiclePoints[box].y, vehiclePoints[box].z, cam.toCamera, x, y, z);
       if (!cameraToPixel(x, y, z, cam, u, v)) {
         notInFront++;
         continue;
       }
-      if (distort) distortPixel(u, v, cam, lenses[ref.camera], u, v);
       const float eu = u - ref.u, ev = v - ref.v;
       const float e = sqrtf(eu * eu + ev * ev);
       errorOfCamera[ref.camera].push_back(e);
@@ -121,7 +102,7 @@ int main(int argc, char** argv) {
   }
 
   printf("GPU: %s\n", gpu.name);
-  printf("lens distortion: %s\n", distort ? "applied (k1 k2 p1 p2 k3)" : "not applied");
+  printf("lens distortion: not applied\n");
   printf("motion compensation: not applied (step 10 uses the raw dots and the mount)%s\n",
          compensate ? "" : "; --no-compensation given");
   printf("frame %d: %d returns; %zu (dot, camera) pairs compared; %d where Waymo has a pixel but "

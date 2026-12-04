@@ -1,15 +1,8 @@
 #ifndef POINTWALK_GENERIC_POINTCLOUD_H
 #define POINTWALK_GENERIC_POINTCLOUD_H
 
-// Point-cloud file: dots and one colour per dot. The label stays "PWSCENE1"
-// so the viewer can read it. On failure, both functions print the path and
-// the reason to stderr, then return false.
-//
-// Layout (little-endian):
-//   8 bytes    "PWSCENE1", no trailing '\0'
-//   4 bytes    N, the number of dots (int, at least 1)
-//   N * 12     dots:    x, y, z floats    (Point)
-//   N * 3      colours: r, g, b bytes     (Color); colour i belongs to dot i
+// Point-cloud file, little-endian: "PWSCENE1" (no '\0'), int N >= 1, N Points, N Colors.
+// On failure both functions print the path and reason to stderr and return false.
 
 #include <climits>   // INT_MAX
 #include <cstdio>
@@ -23,8 +16,7 @@ const size_t pointCloudLabelBytes = sizeof(pointCloudLabel) - 1;   // 8, without
 const long long pointCloudHeaderBytes = pointCloudLabelBytes + sizeof(int);
 const long long pointCloudBytesPerDot = sizeof(Point) + sizeof(Color);
 
-// Write the cloud to path. Refuses zero dots, so it never writes a file
-// readPointCloud would reject.
+// Write the cloud to path. Refuses zero dots, which readPointCloud would reject.
 inline bool writePointCloud(const char* path, const std::vector<Point>& pts,
                             const std::vector<Color>& colors) {
   if (pts.size() != colors.size()) {
@@ -57,8 +49,8 @@ inline bool writePointCloud(const char* path, const std::vector<Point>& pts,
   return ok;
 }
 
-// Read path into pts and colors. Checks the label, the count and the file
-// size before allocating; on failure both are left empty.
+// Read path into pts and colors; checks label, count and file size first.
+// On failure both are left empty.
 inline bool readPointCloud(const char* path, std::vector<Point>& pts,
                            std::vector<Color>& colors) {
   pts.clear();

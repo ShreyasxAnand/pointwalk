@@ -1,10 +1,5 @@
-// One Waymo range image -> a point cloud in the vehicle frame (pointcloud.h).
-// Usage: waymo_to_points <converted folder> <frame> <laser> <output file> [--no-compensation]
-// Laser 1 is the top laser. Normally started by run.py.
-// Motion compensation (laser 1 only: the only laser with per-box poses; default
-// on): each dot goes from the vehicle frame when its box was measured to the
-// vehicle frame at the frame instant (per-dot transform kernel, vehicleToWorldGPU).
-// Exits with 1 on any error, after printing it to stderr.
+// One Waymo range image -> a vehicle-frame point cloud, motion-compensated (laser 1 only).
+// Usage: waymo_to_points <converted folder> <frame> <laser 1-5> <output file> [--no-compensation]
 
 #include <cerrno>     // errno, ERANGE
 #include <climits>    // INT_MIN, INT_MAX
@@ -71,7 +66,7 @@ int main(int argc, char** argv) {
   std::vector<Point> boxPoints;
   if (!rangeToVehicleGPU(sensor, rangeFrame, boxPoints)) return 1;
   const bool compensate = !noCompensation && laser == 1;
-  if (compensate) {   // capture time -> frame instant, per dot
+  if (compensate) {   // each dot: vehicle at capture time -> vehicle at frame instant
     std::vector<WaymoPose> poses;
     std::vector<Transform> captureToFrame;
     std::vector<Point> compensated;

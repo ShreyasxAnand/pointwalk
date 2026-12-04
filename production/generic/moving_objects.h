@@ -8,22 +8,14 @@
 #include <vector>
 #include "geometry.h"  // ObjectBox, Transform, invertTransform, composeTransforms
 
-// ===== Step 9: static scene, drop dots inside moving objects' boxes =====
+// ===== Moving objects =====
 
 // An object moves if its box centre, in the world frame, gets more than this
 // (metres) from its first centre. Parked cars' labels jitter by about 0.1 m.
 const float movingObjectMinTravel = 0.5f;
 
-// Which objects move.
-// In:  boxesOfFrame[f]: frame f's object boxes (vehicle frame of f);
-//      vehicleToWorldOfFrame[f]: frame f's pose, one per frame;
-//      numObjects: object numbers run 0 .. numObjects - 1; minTravel (metres).
-// Out: moving[n]: true if object n's world centre gets more than minTravel
-//      from its centre in the earliest frame it is seen in;
-//      travel[n]: that largest distance (metres; 0 for an object seen once or never).
-//      false, with a message, if the frame counts differ, numObjects is
-//      negative or a box's object number is outside 0 .. numObjects - 1;
-//      moving and travel are then not changed.
+// moving[n]: object n's world centre gets > minTravel from its first centre; travel[n]: farthest (m).
+// Returns false (outputs unchanged) on mismatched frame counts or an object number outside 0..numObjects-1.
 inline bool findMovingObjects(const std::vector<std::vector<ObjectBox>>& boxesOfFrame,
                               const std::vector<Transform>& vehicleToWorldOfFrame,
                               int numObjects, float minTravel,
@@ -75,10 +67,7 @@ inline bool findMovingObjects(const std::vector<std::vector<ObjectBox>>& boxesOf
   return true;
 }
 
-// One frame's boxes, moving objects only.
-// In:  boxes (one frame), moving (from findMovingObjects; every box's object
-//      number must be inside it).
-// Out: kept: the boxes whose object moves, in the same order.
+// The boxes whose object moves, same order; every object number must be inside moving.
 inline void keepMovingBoxes(const std::vector<ObjectBox>& boxes, const std::vector<bool>& moving,
                             std::vector<ObjectBox>& kept) {
   kept.clear();

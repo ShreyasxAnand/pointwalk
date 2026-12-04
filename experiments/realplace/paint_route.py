@@ -54,7 +54,7 @@ def render(points, colours, pose):
     """
     x, y, z, yaw, pitch = pose
     sin_yaw, cos_yaw, sin_pitch, cos_pitch = math.sin(yaw), math.cos(yaw), math.sin(pitch), math.cos(pitch)
-    # R and t, exactly as in setPose (src/camera.h).
+    # R and t, exactly as in setPose (then src/camera.h; now history/src/camera.h).
     R = torch.tensor([[cos_yaw, 0.0, -sin_yaw],
                       [sin_yaw * sin_pitch, cos_pitch, cos_yaw * sin_pitch],
                       [sin_yaw * cos_pitch, -sin_pitch, cos_yaw * cos_pitch]], device=device)
