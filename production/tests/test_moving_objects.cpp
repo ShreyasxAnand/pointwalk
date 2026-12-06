@@ -30,12 +30,12 @@ ObjectBox boxAtWorld(int object, int f, float wx, float wy, float wz) {
   invertTransform(vehicleToWorldAt(f), worldToVehicle);
   float vx, vy, vz;
   applyTransform(wx, wy, wz, worldToVehicle, vx, vy, vz);
-  return ObjectBox{object, Transform{{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}, {-vx, -vy, -vz}}, {1.0f, 0.75f, 2.0f}};
+  return ObjectBox{object, Transform{{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}, {-vx, -vy, -vz}}, {1.0f, 0.75f, 2.0f}, objectVehicle};
 }
 
 // A box of `object` at vehicle (vx, vy, vz) in any frame.
 ObjectBox boxAtVehicle(int object, float vx, float vy, float vz) {
-  return ObjectBox{object, Transform{{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}, {-vx, -vy, -vz}}, {1.0f, 0.75f, 2.0f}};
+  return ObjectBox{object, Transform{{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}, {-vx, -vy, -vz}}, {1.0f, 0.75f, 2.0f}, objectVehicle};
 }
 
 int main() {

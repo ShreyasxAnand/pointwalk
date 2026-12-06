@@ -17,6 +17,7 @@ void report(const char* name, bool ok) {
 ObjectBox garbage() {
   ObjectBox b;
   b.object = 7777;
+  b.type = 7777;
   for (int i = 0; i < 3; i++) {
     for (int j = 0; j < 3; j++) b.vehicleToBox.R[i][j] = 7.0f;
     b.vehicleToBox.t[i] = 7.0f;
@@ -59,6 +60,13 @@ int main() {
     ObjectBox b = garbage();
     waymoBoxToObjectBox(waymoBox(10, 2, 1, 4, 2, 1.5, 0.0), 3, b);
     report("a1. object number is passed through (3)", b.object == 3);
+    {
+      WaymoBox sign = waymoBox(10, 2, 1, 4, 2, 1.5, 0.0);
+      sign.type = 3;
+      ObjectBox s = garbage();
+      waymoBoxToObjectBox(sign, 0, s);
+      report("a1b. type is passed through: Waymo 3 -> objectSign", s.type == objectSign);
+    }
     snprintf(name, sizeof name, "a2. half sizes: width 1, height 0.75, length 2 (got %g, %g, %g)",
              b.halfSize[0], b.halfSize[1], b.halfSize[2]);
     report(name, b.halfSize[0] == 1.0f && b.halfSize[1] == 0.75f && b.halfSize[2] == 2.0f);

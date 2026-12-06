@@ -32,6 +32,35 @@ __global__ void colorKernel(const Point* pts, int N, CameraModel cam, Packed* no
   atomicMin(&notes[idx], glued);
 }
 
+// Pass 1 for object dots (box frame), one thread per dot: as colorKernel, through the dot's object
+// (objects[dotObjects[i]]); cam gives the lens only. The note's index is firstIndex + dot.
+__global__ void objectColorKernel(const Point* boxPoints, const int* dotObjects, const int* dotSteps, int N,
+                                  const ObjectOnPicture* objects, CameraModel cam, unsigned int firstIndex,
+                                  Packed* notes) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= N) return;
+
+  const ObjectOnPicture& object = objects[dotObjects[i]];
+  if (!object.present) return;
+  if (object.onlyStep >= 0 && dotSteps[i] != object.onlyStep) return;   // another step's dot
+
+  Point p = boxPoints[i];
+  float xc, yc, zc;
+  applyTransform(p.x, p.y, p.z, object.boxToCamera, xc, yc, zc);
+  float u, v;
+  if (!cameraToPixel(xc, yc, zc, cam, u, v)) return;         // behind, or nearer than cameraMinDepth
+  if (zc < viewerNearDepth) return;                          // too close to the viewer's camera
+
+  int px = (int)floorf(u);
+  int py = (int)floorf(v);
+  if (px < 0 || px >= cam.width || py < 0 || py >= cam.height) return;
+
+  int idx = py * cam.width + px;
+  Packed glued = packDepthIndex(zc, firstIndex + i);
+  if (glued >= notes[idx]) return; // early out: not nearer than the stored note
+  atomicMin(&notes[idx], glued);
+}
+
 // Pass 2, one thread per pixel: paint it the winning dot's colour, black if no dot landed.
 __global__ void resolveKernel(const Packed* notes, const Color* colors, int numBoxes, Color* image) {
   int k = blockIdx.x * blockDim.x + threadIdx.x;
@@ -45,6 +74,17 @@ __global__ void resolveKernel(const Packed* notes, const Color* colors, int numB
 
   unsigned int dot = unpackIndex(note);
   image[k] = colors[dot];
+}
+
+// One thread per pixel, after resolveKernel: a pixel no dot landed on gets the sky's colour for the
+// direction its centre looks along. cam.toCamera is world -> camera.
+__global__ void skyKernel(const Packed* notes, CameraModel cam, Color* image) {
+  int k = blockIdx.x * blockDim.x + threadIdx.x;
+  if (k >= cam.width * cam.height) return;
+  if (unpackDepth(notes[k]) < 1e29f) return;   // a dot is here
+
+  const int px = k % cam.width, py = k / cam.width;
+  image[k] = skyColor(pixelUp(px + 0.5f, py + 0.5f, cam));
 }
 
 // ===== 360 depth picture =====
@@ -139,6 +179,25 @@ __global__ void dropInObjectBoxesKernel(const Point* vehiclePoints, float* range
       return;
     }
   }
+}
+
+// Per dot: owners[box] = the object number of the box that owns it (objectBoxOfDot) and boxPoints[box] =
+// the dot in that box's frame. No return or no owner: -1 and (0, 0, 0). Boxes are in the vehicle frame.
+__global__ void objectBoxOfDotsKernel(const Point* vehiclePoints, const float* ranges, int numBoxes,
+                                      const ObjectBox* objectBoxes, int numObjectBoxes, float margin,
+                                      int* owners, Point* boxPoints) {
+  const int box = blockIdx.x * blockDim.x + threadIdx.x;
+  if (box >= numBoxes) return;
+  owners[box] = -1;
+  boxPoints[box] = Point{0.0f, 0.0f, 0.0f};
+  if (ranges[box] <= rangeMinReturn) return;
+  const Point vehiclePoint = vehiclePoints[box];
+  float xb, yb, zb;
+  const int index = objectBoxOfDot(vehiclePoint.x, vehiclePoint.y, vehiclePoint.z,
+                                   objectBoxes, numObjectBoxes, margin, xb, yb, zb);
+  if (index < 0) return;
+  owners[box] = objectBoxes[index].object;
+  boxPoints[box] = Point{xb, yb, zb};
 }
 
 // ===== Camera photos =====

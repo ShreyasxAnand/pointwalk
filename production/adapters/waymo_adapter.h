@@ -125,6 +125,7 @@ inline void waymoBoxToObjectBox(const WaymoBox& box, int object, ObjectBox& out)
   waymoMatrixToTransform(M, boxToVehicle);
   invertTransform(boxToVehicle, out.vehicleToBox);
   out.object = object;
+  out.type = box.type;   // Waymo's type numbers are the objectVehicle .. objectCyclist values
   out.halfSize[0] = static_cast<float>(box.size[1] / 2);   // width
   out.halfSize[1] = static_cast<float>(box.size[2] / 2);   // height
   out.halfSize[2] = static_cast<float>(box.size[0] / 2);   // length
@@ -144,6 +145,21 @@ inline void waymoEgoBox(ObjectBox& out)
   out.halfSize[2] = 2.6f;     // length
 }
 
+// Our own vehicle as a box for drawing, from the laser mounts (rear -1.15 m, front +4.07 m, sides
+// +-1.025 m in Waymo x, y). Height 1.8 m from Waymo z = 0: a guess, unused by the top-down map.
+inline void waymoEgoShape(ObjectBox& out)
+{
+  const double M[12] = { 1, 0, 0, 1.46,   0, 1, 0, 0,   0, 0, 1, 0.9 };
+  Transform boxToVehicle;
+  waymoMatrixToTransform(M, boxToVehicle);
+  invertTransform(boxToVehicle, out.vehicleToBox);
+  out.object = -1;
+  out.type = objectEgo;
+  out.halfSize[0] = 1.025f;   // width
+  out.halfSize[1] = 0.9f;     // height
+  out.halfSize[2] = 2.61f;    // length
+}
+
 // ===== Cameras =====
 
 // One camera's calibration -> CameraModel. Waymo's camera frame uses vehicle axes, so the
@@ -159,6 +175,29 @@ inline void waymoCameraModel(const WaymoCameraCalibration& cal, CameraModel& cam
   camera.fy = static_cast<float>(cal.f_v);
   camera.cx = static_cast<float>(cal.c_u);
   camera.cy = static_cast<float>(cal.c_v);
+}
+
+// One camera's lens scaled to `width` pixels wide (pixel centres scaled; distortion dropped), and
+// box -> camera for the ego box of waymoEgoShape. lens.toCamera is left as the identity.
+inline void waymoEgoCamera(const WaymoCameraCalibration& cal, int width, CameraModel& lens, Transform& boxToCamera)
+{
+  const double s = static_cast<double>(width) / cal.width;
+  lens.width = width;
+  lens.height = static_cast<int>(lround(cal.height * s));
+  lens.fx = static_cast<float>(cal.f_u * s);
+  lens.fy = static_cast<float>(cal.f_v * s);
+  lens.cx = static_cast<float>((cal.c_u + 0.5) * s - 0.5);
+  lens.cy = static_cast<float>((cal.c_v + 0.5) * s - 0.5);
+  lens.toCamera = Transform();
+  for (int i = 0; i < 3; i++) lens.toCamera.R[i][i] = 1.0f;
+
+  CameraModel full;
+  waymoCameraModel(cal, full);   // full.toCamera: vehicle -> camera
+  ObjectBox ego;
+  waymoEgoShape(ego);
+  Transform boxToVehicle;
+  invertTransform(ego.vehicleToBox, boxToVehicle);
+  composeTransforms(boxToVehicle, full.toCamera, boxToCamera);
 }
 
 // ===== Motion compensation =====

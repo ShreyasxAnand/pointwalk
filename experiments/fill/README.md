@@ -20,6 +20,6 @@ Run it through production's server:
 
 ```sh
 experiments/fill/run.sh
-python production/viewer/server.py --renderer experiments/fill/build/viewer_fill \
+python production/replay/server.py --renderer experiments/fill/build/viewer_fill \
     --scene <cloud.bin> --port 8002 --extra 2      # --extra = fill levels
 ```

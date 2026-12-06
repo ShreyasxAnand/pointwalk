@@ -19,8 +19,8 @@ viewer lets you walk through it from a web page.
 ```sh
 source ~/venvs/pointwalk/bin/activate
 python production/run.py <segment> --merge --static --color
-production/nvcc.sh production/viewer.cu -o production/build/viewer
-python production/viewer/server.py --renderer production/build/viewer \
+production/nvcc.sh production/replay/viewer.cu -o production/build/viewer
+python production/replay/server.py --renderer production/build/viewer \
     --scene production/output/<segment>/<segment>_world_static_color.bin --port 8000
 ```
 

@@ -1,0 +1,439 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pointwalk viewer</title>
+<style>
+  html, body { margin: 0; background: #111; color: #ddd; font: 13px/1.4 ui-monospace, Menlo, Consolas, monospace; }
+  #wrap { max-width: 1140px; margin: 0 auto; padding: 8px; }
+  #views { display: flex; gap: 8px; align-items: flex-start; }
+  #leftCol { flex: 640 1 0; }
+  #stage { position: relative; }
+  #photoBox[hidden] { display: none; }
+  #photoBox img { display: block; width: 100%; height: auto; background: #000; margin-top: 8px; }
+  #photoBar { color: #bbb; padding-top: 4px; }
+  #photoBar select { background: #222; color: #ddd; border: 1px solid #555; font: inherit; }
+  #mapBox { flex: 480 1 0; }
+  #mapBox[hidden] { display: none; }
+  #legend { color: #999; padding-top: 4px; }
+  #layers { color: #bbb; padding-top: 4px; display: flex; flex-wrap: wrap; gap: 2px 12px; }
+  #layers label { cursor: pointer; white-space: nowrap; }
+  .sw { display: inline-block; width: 10px; height: 10px; margin: 0 3px 0 8px; vertical-align: -1px; }
+  canvas { display: block; width: 100%; height: auto; background: #000; outline: none; }
+  #cover { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+           background: rgba(0, 0, 0, 0.55); color: #fff; font-size: 16px; cursor: pointer; }
+  #hud { display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 6px 0; }
+  #hud b { color: #fff; font-weight: normal; }
+  #keys { color: #999; }
+  #status { color: #f88; min-height: 1.4em; }
+  kbd { border: 1px solid #555; border-radius: 3px; padding: 0 4px; color: #ccc; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="views">
+    <div id="leftCol">
+      <div id="stage">
+        <canvas id="view" width="640" height="480" tabindex="0"></canvas>
+        <div id="cover">Click here, then use the keys</div>
+      </div>
+      <div id="photoBox" hidden>
+        <img id="photo" alt="the real camera photo at this moment">
+        <div id="photoBar">real photo:
+          <select id="photoCam">
+            <option value="1">front</option>
+            <option value="2">front-left</option>
+            <option value="3">front-right</option>
+            <option value="4">left</option>
+            <option value="5">right</option>
+          </select>
+          camera, recording frame <b id="photoFrame">-</b></div>
+      </div>
+    </div>
+    <div id="mapBox" hidden>
+      <canvas id="map" width="480" height="480"></canvas>
+      <div id="legend">top-down, follows the camera (or the Waymo car), mouse wheel zooms; ground from build_ground, faint lines: recorded paths<br>
+        <span class="sw" style="background:#4da3ff"></span>vehicle
+        <span class="sw" style="background:#2d5f94"></span>parked
+        <span class="sw" style="background:#ffb84d"></span>pedestrian
+        <span class="sw" style="background:#7dde6a"></span>cyclist
+        <span class="sw" style="background:#d46ad4"></span>sign
+        <span class="sw" style="background:#ff3b3b"></span>Waymo car (ego)
+        <span class="sw" style="background:#fff"></span>camera</div>
+      <div id="layers">
+        <label><input type="checkbox" data-layer="followEgo">map follows the Waymo car</label>
+        <label><input type="checkbox" data-layer="collisions" checked>touching boxes (<b id="touchCount">0</b>, red outline)</label>
+        <label><input type="checkbox" data-layer="ground" checked>ground</label>
+        <label><input type="checkbox" data-layer="paths" checked>paths</label>
+        <label><input type="checkbox" data-layer="grid" checked>10 m grid</label>
+        <label><input type="checkbox" data-layer="camera" checked>camera</label>
+        <label><input type="checkbox" data-layer="ego" checked>Waymo car</label>
+        <label><input type="checkbox" data-layer="vehicle" checked>vehicles</label>
+        <label><input type="checkbox" data-layer="parked" checked>parked</label>
+        <label><input type="checkbox" data-layer="pedestrian" checked>pedestrians</label>
+        <label><input type="checkbox" data-layer="cyclist" checked>cyclists</label>
+        <label><input type="checkbox" data-layer="sign" checked>signs</label>
+      </div>
+    </div>
+  </div>
+  <div id="hud">
+    <span>position <b id="pos">-</b></span>
+    <span>yaw <b id="yaw">-</b></span>
+    <span>pitch <b id="pitch">-</b></span>
+    <span>kernels <b id="kernel">-</b></span>
+    <span>whole picture on GPU <b id="frame">-</b></span>
+    <span>pictures per second <b id="fps">-</b></span>
+    <span id="clockBox" hidden>clock <b id="clock">-</b></span>
+    <span id="rideBox" hidden><b style="color:#ff6b6b">riding in the Waymo car</b></span>
+  </div>
+  <div id="keys">
+    <kbd>W</kbd><kbd>S</kbd> forward / back &nbsp;
+    <kbd>A</kbd><kbd>D</kbd> left / right &nbsp;
+    <kbd>E</kbd><kbd>Q</kbd> up / down &nbsp;
+    <kbd>&larr;</kbd><kbd>&rarr;</kbd> turn &nbsp;
+    <kbd>&uarr;</kbd><kbd>&darr;</kbd> look up / down &nbsp;
+    <kbd>Shift</kbd> faster &nbsp;
+    <kbd>R</kbd> back to start
+    <span id="clockKeys" hidden>&nbsp;
+      <kbd>Space</kbd> play / pause &nbsp;
+      <kbd>,</kbd><kbd>.</kbd> one frame back / on &nbsp;
+      <kbd>0</kbd> clock to 0 &nbsp;
+      <kbd>C</kbd> ride in the Waymo car (arrows turn your head)
+    </span>
+  </div>
+  <div id="status"></div>
+</div>
+<script>
+// Keys and display only; the camera math is applyMove in generic/geometry.h.
+const WALK_SPEED = 3.0;    // metres per second
+const TURN_SPEED = 1.2;    // radians per second
+const FAST = 3.0;          // multiplier while Shift is held
+const FRAME_SECONDS = 0.1; // one frame of the recording
+
+const canvas = document.getElementById('view');
+const ctx = canvas.getContext('2d');
+const cover = document.getElementById('cover');
+const statusLine = document.getElementById('status');
+const el = id => document.getElementById(id);
+
+const MOVE_KEYS = ['KeyW', 'KeyS', 'KeyA', 'KeyD', 'KeyQ', 'KeyE',
+                   'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'];
+const held = new Set();     // the movement keys that are down right now
+let fast = false;
+let wantReset = false;
+let clock = 0;              // seconds since the recording's first frame
+let duration = null;        // the clock's end, seconds; null until the server says there are objects
+let playing = false;
+let riding = false;         // C: the camera sits in the Waymo car's seat (the viewer does the placing)
+let clockMoved = false;     // a clock key was pressed: one more picture is needed
+let wake = null;            // called when something happens while the loop is resting
+
+function nudge() { if (wake) { const w = wake; wake = null; w(); } }
+
+window.addEventListener('keydown', e => {
+  if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') { fast = true; return; }
+  if (e.code === 'KeyR') { wantReset = true; nudge(); e.preventDefault(); return; }
+  if (duration !== null && e.code === 'KeyC') {
+    riding = !riding;
+    el('rideBox').hidden = !riding;
+    clockMoved = true;
+    nudge();
+    e.preventDefault();
+    return;
+  }
+  if (duration !== null && ['Space', 'Comma', 'Period', 'Digit0'].includes(e.code)) {
+    if (e.code === 'Space') playing = !playing;
+    // A frame step lands on a whole frame, so the picture is one the recording has.
+    if (e.code === 'Comma') { playing = false; clock = Math.max(0, (Math.round(clock / FRAME_SECONDS) - 1) * FRAME_SECONDS); }
+    if (e.code === 'Period') { playing = false; clock = Math.min(duration, (Math.round(clock / FRAME_SECONDS) + 1) * FRAME_SECONDS); }
+    if (e.code === 'Digit0') clock = 0;
+    clockMoved = true;
+    nudge();
+    e.preventDefault();
+    return;
+  }
+  if (MOVE_KEYS.includes(e.code)) { held.add(e.code); nudge(); e.preventDefault(); }
+});
+window.addEventListener('keyup', e => {
+  if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') { fast = false; return; }
+  held.delete(e.code);
+});
+// Losing focus with a key down would leave it held forever.
+window.addEventListener('blur', () => { held.clear(); fast = false; playing = false; cover.style.display = 'flex'; });
+window.addEventListener('focus', () => { cover.style.display = 'none'; });
+cover.addEventListener('click', () => { window.focus(); canvas.focus(); cover.style.display = 'none'; });
+canvas.addEventListener('click', () => { canvas.focus(); cover.style.display = 'none'; });
+
+const down = code => held.has(code) ? 1 : 0;
+const sleep = ms => new Promise(done => setTimeout(done, ms));
+
+// ---- Top-down map: world x to the right, world z up; boxes from the X-Boxes header ----
+const mapCanvas = document.getElementById('map');
+const mapCtx = mapCanvas.getContext('2d');
+let HALF_FOV = Math.atan(320 / 500);     // the viewer's lens: half width / fx; the server's X-Half-Fov replaces it
+let mapScale = 4;                        // pixels per metre
+const BOX = 9;                           // numbers per box in X-Boxes
+let lastBoxes = '', lastPose = null;
+// Which map layers are drawn; the checkboxes under the map, remembered in this browser.
+const show = {};
+for (const box of document.querySelectorAll('#layers input')) {
+  const key = box.dataset.layer;
+  const saved = localStorage.getItem('pointwalk.layer.' + key);
+  if (saved !== null) box.checked = saved === '1';
+  show[key] = box.checked;
+  box.addEventListener('change', () => {
+    show[key] = box.checked;
+    localStorage.setItem('pointwalk.layer.' + key, box.checked ? '1' : '0');
+    drawMap(lastBoxes, lastPose);
+    canvas.focus();                      // keys go back to the 3D view (Space must not toggle the box)
+  });
+}
+// The layer an object belongs to, from its type and parked flag.
+function layerOf(type, parked) {
+  if (type === 1) return parked ? 'parked' : 'vehicle';
+  return { 2: 'pedestrian', 3: 'sign', 4: 'cyclist', 5: 'ego' }[type] || 'vehicle';
+}
+let mapInfo = null;                      // {grid, paths} from the server, once
+let groundImage = null;                  // the ground's cell colours, largest z on top
+fetch('mapinfo').then(r => r.json()).then(info => {
+  mapInfo = info;
+  if (info.grid.ground) {
+    const img = new Image();
+    img.onload = () => { groundImage = img; drawMap(lastBoxes, lastPose); };
+    img.src = 'map.png';
+  }
+  drawMap(lastBoxes, lastPose);
+}).catch(() => {});
+mapCanvas.addEventListener('wheel', e => {
+  mapScale = Math.min(40, Math.max(0.5, mapScale * (e.deltaY < 0 ? 1.25 : 0.8)));
+  drawMap(lastBoxes, lastPose);
+  e.preventDefault();
+}, { passive: false });
+
+function typeColor(type, parked) {
+  if (type === 1) return parked ? '#2d5f94' : '#4da3ff';
+  if (type === 2) return '#ffb84d';
+  if (type === 4) return '#7dde6a';
+  if (type === 3) return '#d46ad4';
+  if (type === 5) return '#ff3b3b';
+  return '#aaa';
+}
+
+function drawMap(boxesText, pose) {
+  const w = mapCanvas.width, h = mapCanvas.height, s = mapScale;
+  mapCtx.fillStyle = '#000';
+  mapCtx.fillRect(0, 0, w, h);
+  if (!pose) return;
+  const camX = pose[0], camZ = pose[2], yaw = pose[3];
+  const v = boxesText.trim().split(/\s+/).map(Number);
+  const n = v[0] || 0;
+  let midX = camX, midZ = camZ;           // the map's centre, world x-z
+  if (show.followEgo)
+    for (let i = 0; i < n; i++) if (v[1 + BOX * i] === 5) { midX = v[3 + BOX * i]; midZ = v[4 + BOX * i]; }
+  const sx = x => w / 2 + (x - midX) * s;
+  const sy = z => h / 2 - (z - midZ) * s;
+  // The ground, one image pixel per cell.
+  if (show.ground && groundImage && mapInfo) {
+    const g = mapInfo.grid;
+    mapCtx.imageSmoothingEnabled = s < 1 / g.cell;
+    mapCtx.drawImage(groundImage, sx(g.x0), sy(g.z0 + g.nz * g.cell), g.nx * g.cell * s, g.nz * g.cell * s);
+  }
+  // A 10 m grid.
+  if (show.grid) {
+    mapCtx.strokeStyle = '#1c1c1c';
+    mapCtx.lineWidth = 1;
+    mapCtx.beginPath();
+    const half = Math.max(w, h) / 2 / s;
+    for (let g = Math.floor((midX - half) / 10) * 10; g <= midX + half; g += 10) { mapCtx.moveTo(sx(g), 0); mapCtx.lineTo(sx(g), h); }
+    for (let g = Math.floor((midZ - half) / 10) * 10; g <= midZ + half; g += 10) { mapCtx.moveTo(0, sy(g)); mapCtx.lineTo(w, sy(g)); }
+    mapCtx.stroke();
+  }
+  // Every recorded path that moves, as a faint line.
+  if (show.paths && mapInfo) {
+    mapCtx.lineWidth = 1.5;
+    for (const path of mapInfo.paths) {
+      if (path.parked || path.type === 3 || path.xz.length < 4 || !show[layerOf(path.type, 0)]) continue;
+      mapCtx.strokeStyle = { 1: 'rgba(77,163,255,0.45)', 2: 'rgba(255,184,77,0.35)', 4: 'rgba(125,222,106,0.45)', 5: 'rgba(255,59,59,0.7)' }[path.type] || 'rgba(170,170,170,0.4)';
+      mapCtx.beginPath();
+      for (let i = 0; i < path.xz.length; i += 2) mapCtx.lineTo(sx(path.xz[i]), sy(path.xz[i + 1]));
+      mapCtx.stroke();
+    }
+  }
+  // The boxes: BOX numbers each; touching ones get a red outline on top, drawn last.
+  const outlines = [];
+  let touchingCount = 0;
+  for (let i = 0; i < n; i++) {
+    const [type, parked, x, z, dx0, dz0, hw0, hl0, touching] = v.slice(1 + BOX * i, 1 + BOX * (i + 1));
+    touchingCount += touching === 1;
+    if (!show[layerOf(type, parked === 1)]) continue;
+    const len = Math.hypot(dx0, dz0) || 1;
+    const dx = dx0 / len, dz = dz0 / len;          // length axis, world x-z
+    const px = dz, pz = -dx;                       // width axis
+    const hw = Math.max(hw0, 0.15), hl = Math.max(hl0, 0.15);
+    const corner = (a, b) => [sx(x + dx * a * hl + px * b * hw), sy(z + dz * a * hl + pz * b * hw)];
+    mapCtx.fillStyle = typeColor(type, parked === 1);
+    mapCtx.beginPath();
+    for (const [a, b] of [[1, 1], [1, -1], [-1, -1], [-1, 1]]) mapCtx.lineTo(...corner(a, b));
+    mapCtx.closePath();
+    mapCtx.fill();
+    if (touching === 1 && show.collisions) outlines.push([[1, 1], [1, -1], [-1, -1], [-1, 1]].map(([a, b]) => corner(a, b)));
+    if (type === 1 || type === 4 || type === 5) {  // the front edge, for heading
+      mapCtx.strokeStyle = '#fff';
+      mapCtx.beginPath();
+      mapCtx.moveTo(...corner(1, 1));
+      mapCtx.lineTo(...corner(1, -1));
+      mapCtx.stroke();
+    }
+  }
+  mapCtx.strokeStyle = '#ff2020';
+  mapCtx.lineWidth = 2.5;
+  for (const corners of outlines) {
+    mapCtx.beginPath();
+    for (const c of corners) mapCtx.lineTo(...c);
+    mapCtx.closePath();
+    mapCtx.stroke();
+  }
+  mapCtx.lineWidth = 1;
+  el('touchCount').textContent = touchingCount;
+  // The camera: a dot and its field of view (forward is (sin yaw, cos yaw) in world x-z).
+  if (!show.camera) return;
+  const reach = 30;
+  mapCtx.fillStyle = riding ? 'rgba(255,59,59,0.25)' : 'rgba(255,255,255,0.12)';
+  mapCtx.beginPath();
+  mapCtx.moveTo(sx(camX), sy(camZ));
+  for (const a of [yaw - HALF_FOV, yaw + HALF_FOV]) mapCtx.lineTo(sx(camX + reach * Math.sin(a)), sy(camZ + reach * Math.cos(a)));
+  mapCtx.closePath();
+  mapCtx.fill();
+  mapCtx.fillStyle = riding ? '#ff3b3b' : '#fff';
+  mapCtx.beginPath();
+  mapCtx.arc(sx(camX), sy(camZ), 4, 0, 2 * Math.PI);
+  mapCtx.fill();
+}
+
+// ---- The real camera photo of the recording frame nearest the clock (server --photos) ----
+const photoImg = document.getElementById('photo');
+const photoCam = document.getElementById('photoCam');
+let photoFrame = -1, photoShown = '';
+let photoLoading = false;   // one photo at a time: a newer one waits, an older one is never cancelled
+const savedCam = localStorage.getItem('pointwalk.photoCam');
+if (savedCam) photoCam.value = savedCam;
+fetch('photo?frame=0&cam=1').then(r => { if (r.ok) el('photoBox').hidden = false; }).catch(() => {});
+function showPhoto() {
+  if (el('photoBox').hidden || photoFrame < 0 || photoLoading) return;
+  const src = 'photo?frame=' + photoFrame + '&cam=' + photoCam.value;
+  if (src === photoShown) return;
+  const frame = photoFrame;
+  const next = new Image();
+  photoLoading = true;
+  next.onload = () => {
+    photoImg.src = next.src;              // already loaded: the swap is instant
+    photoShown = src;
+    el('photoFrame').textContent = frame;
+    photoLoading = false;
+    showPhoto();                          // the clock may have moved on meanwhile
+  };
+  next.onerror = () => { photoShown = src; photoLoading = false; };
+  next.src = src;
+}
+photoCam.addEventListener('change', () => {
+  localStorage.setItem('pointwalk.photoCam', photoCam.value);
+  showPhoto();
+  canvas.focus();
+});
+
+function showInfo(res) {
+  const pose = (res.headers.get('X-Pose') || '').split(' ').map(Number);
+  if (pose.length === 5 && pose.every(Number.isFinite)) {
+    el('pos').textContent = pose.slice(0, 3).map(v => v.toFixed(2)).join(', ') + ' m';
+    el('yaw').textContent = (pose[3] * 180 / Math.PI).toFixed(1) + ' deg';
+    el('pitch').textContent = (pose[4] * 180 / Math.PI).toFixed(1) + ' deg';
+  }
+  const kernel = parseFloat(res.headers.get('X-Kernel-Ms'));
+  const frame = parseFloat(res.headers.get('X-Frame-Ms'));
+  if (Number.isFinite(kernel)) el('kernel').textContent = kernel.toFixed(3) + ' ms';
+  if (Number.isFinite(frame)) el('frame').textContent = frame.toFixed(3) + ' ms';
+  const fov = parseFloat(res.headers.get('X-Half-Fov'));
+  if (Number.isFinite(fov)) HALF_FOV = fov;
+  const clockFrame = parseInt(res.headers.get('X-Clock-Frame'));
+  if (Number.isFinite(clockFrame)) { photoFrame = clockFrame; showPhoto(); }
+  const boxes = res.headers.get('X-Boxes');
+  if (boxes !== null && pose.length === 5 && pose.every(Number.isFinite)) {
+    el('mapBox').hidden = false;
+    lastBoxes = boxes;
+    lastPose = pose;
+    drawMap(boxes, pose);
+  }
+  const end = parseFloat(res.headers.get('X-Duration'));
+  if (Number.isFinite(end)) {
+    duration = end;
+    el('clockBox').hidden = false;
+    el('clockKeys').hidden = false;
+    el('clock').textContent = clock.toFixed(1) + ' of ' + duration.toFixed(1) + ' s' + (playing ? ' (playing)' : '');
+  }
+}
+
+async function run() {
+  let last = performance.now();
+  let count = 0;
+  let fps = 0;
+  let drawnOnce = false;
+
+  while (true) {
+    // Nothing held and a picture already on screen: rest until a key is pressed.
+    if (drawnOnce && held.size === 0 && !wantReset && !playing && !clockMoved) {
+      el('fps').textContent = 'resting';
+      await new Promise(done => { wake = done; });
+      last = performance.now() - 33;   // first step after a rest counts as 1/30 s, so a tap moves
+    }
+
+    const now = performance.now();
+    const dt = Math.min((now - last) / 1000, 0.1);   // seconds since the last picture, at most 0.1
+    last = now;
+    clockMoved = false;
+    if (playing && duration !== null) {
+      clock += dt;
+      if (clock > duration) clock = 0;   // the recording starts again
+    }
+
+    const speed = fast ? FAST : 1;
+    const step = WALK_SPEED * speed * dt;
+    const angle = TURN_SPEED * speed * dt;
+    const query = wantReset ? 'reset=1' : [
+      'f=' + ((down('KeyW') - down('KeyS')) * step).toFixed(5),
+      'r=' + ((down('KeyD') - down('KeyA')) * step).toFixed(5),
+      'u=' + ((down('KeyE') - down('KeyQ')) * step).toFixed(5),
+      't=' + ((down('ArrowRight') - down('ArrowLeft')) * angle).toFixed(5),
+      'l=' + ((down('ArrowUp') - down('ArrowDown')) * angle).toFixed(5),
+    ].join('&');
+    wantReset = false;
+
+    try {
+      const started = performance.now();
+      const res = await fetch('frame?' + query + '&c=' + clock.toFixed(3) + (riding ? '&ride=1' : '') + '&n=' + (count++), { cache: 'no-store' });
+      if (!res.ok) throw new Error(await res.text() || ('HTTP ' + res.status));
+      const picture = await createImageBitmap(await res.blob());
+      if (canvas.width !== picture.width || canvas.height !== picture.height) {   // the lens decides the size
+        canvas.width = picture.width;
+        canvas.height = picture.height;
+      }
+      ctx.drawImage(picture, 0, 0, canvas.width, canvas.height);
+      picture.close();
+      drawnOnce = true;
+      showInfo(res);
+      const took = performance.now() - started;
+      fps = fps ? 0.9 * fps + 0.1 * (1000 / took) : 1000 / took;
+      el('fps').textContent = fps.toFixed(1);
+      statusLine.textContent = '';
+    } catch (problem) {
+      statusLine.textContent = 'No picture: ' + problem.message + ' (trying again)';
+      await sleep(1000);
+    }
+  }
+}
+
+if (document.hasFocus()) cover.style.display = 'none';
+run();
+</script>
+</body>
+</html>

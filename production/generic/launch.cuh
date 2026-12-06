@@ -222,6 +222,69 @@ inline bool dropInObjectBoxesGPU(const std::vector<Point>& vehiclePoints,
   return true;
 }
 
+// Per dot (vehicle frame): the object number that owns it, or -1, and the dot in that object's box frame.
+// Zero boxes launch nothing: every owner is -1. On false, owners and boxPoints are unchanged.
+inline bool objectBoxOfDotsGPU(const std::vector<Point>& vehiclePoints, const std::vector<float>& ranges,
+                               const std::vector<ObjectBox>& objectBoxes, float margin,
+                               std::vector<int>& owners, std::vector<Point>& boxPoints) {
+  const size_t numBoxes = vehiclePoints.size();
+  if (numBoxes == 0) {
+    fprintf(stderr, "objectBoxOfDotsGPU: no dots\n");
+    return false;
+  }
+  if (numBoxes > static_cast<size_t>(INT_MAX) || objectBoxes.size() > static_cast<size_t>(INT_MAX)) {
+    fprintf(stderr, "objectBoxOfDotsGPU: %zu dots, %zu object boxes, more than an int can count\n",
+            numBoxes, objectBoxes.size());
+    return false;
+  }
+  if (ranges.size() != numBoxes) {
+    fprintf(stderr, "objectBoxOfDotsGPU: ranges has %zu entries, vehiclePoints has %zu\n", ranges.size(), numBoxes);
+    return false;
+  }
+  if (objectBoxes.empty()) {
+    owners.assign(numBoxes, -1);
+    boxPoints.assign(numBoxes, Point{0.0f, 0.0f, 0.0f});
+    return true;
+  }
+  const size_t numObjectBoxes = objectBoxes.size();
+
+  Point* d_vehiclePoints;
+  float* d_ranges;
+  ObjectBox* d_objectBoxes;
+  int* d_owners;
+  Point* d_boxPoints;
+  CHECK(cudaMalloc(&d_vehiclePoints, numBoxes * sizeof(Point)));
+  CHECK(cudaMalloc(&d_ranges, numBoxes * sizeof(float)));
+  CHECK(cudaMalloc(&d_objectBoxes, numObjectBoxes * sizeof(ObjectBox)));
+  CHECK(cudaMalloc(&d_owners, numBoxes * sizeof(int)));
+  CHECK(cudaMalloc(&d_boxPoints, numBoxes * sizeof(Point)));
+  CHECK(cudaMemcpy(d_vehiclePoints, vehiclePoints.data(), numBoxes * sizeof(Point), cudaMemcpyHostToDevice));
+  CHECK(cudaMemcpy(d_ranges, ranges.data(), numBoxes * sizeof(float), cudaMemcpyHostToDevice));
+  CHECK(cudaMemcpy(d_objectBoxes, objectBoxes.data(), numObjectBoxes * sizeof(ObjectBox), cudaMemcpyHostToDevice));
+  // Bytes of 0x7f: a kernel that skips a dot leaves a value no test accepts.
+  CHECK(cudaMemset(d_owners, 0x7f, numBoxes * sizeof(int)));
+  CHECK(cudaMemset(d_boxPoints, 0x7f, numBoxes * sizeof(Point)));
+
+  const int threads = 256;
+  const int blocks = static_cast<int>((numBoxes + threads - 1) / threads);   // round up to cover every dot
+  objectBoxOfDotsKernel<<<blocks, threads>>>(d_vehiclePoints, d_ranges, static_cast<int>(numBoxes),
+                                             d_objectBoxes, static_cast<int>(numObjectBoxes), margin,
+                                             d_owners, d_boxPoints);
+  CHECK(cudaGetLastError());
+  CHECK(cudaDeviceSynchronize());
+
+  owners.resize(numBoxes);
+  boxPoints.resize(numBoxes);
+  CHECK(cudaMemcpy(owners.data(), d_owners, numBoxes * sizeof(int), cudaMemcpyDeviceToHost));
+  CHECK(cudaMemcpy(boxPoints.data(), d_boxPoints, numBoxes * sizeof(Point), cudaMemcpyDeviceToHost));
+  cudaFree(d_vehiclePoints);
+  cudaFree(d_ranges);
+  cudaFree(d_objectBoxes);
+  cudaFree(d_owners);
+  cudaFree(d_boxPoints);
+  return true;
+}
+
 // ===== Camera photos =====
 
 // Colour each dot a camera sees from its photo, one launch per camera in order (later wins).

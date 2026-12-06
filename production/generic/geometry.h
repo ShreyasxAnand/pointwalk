@@ -173,7 +173,12 @@ struct ObjectBox {
   int object;              // 0 .. numObjects - 1, the same in every frame
   Transform vehicleToBox;  // vehicle frame -> box frame
   float halfSize[3];       // half width (x), half height (y), half length (z), metres
+  int type;                // objectVehicle, objectPedestrian, objectSign, objectCyclist; 0 unknown
 };
+
+// ObjectBox.type values. Pedestrians and cyclists change shape from frame to frame.
+const int objectVehicle = 1, objectPedestrian = 2, objectSign = 3, objectCyclist = 4;
+const int objectEgo = 5;   // the recording vehicle itself: a path, no dots
 
 // Added to each half size (metres): covers small label errors and the object's edge.
 const float objectBoxMargin = 0.2f;
@@ -189,6 +194,55 @@ HD inline bool insideObjectBox(float x, float y, float z, const ObjectBox& box, 
   if (fabsf(zb) > box.halfSize[2] + margin) return false;
   return true;
 }
+
+// Index in boxes of the box that owns the dot (vehicle frame), or -1; sets the dot in that box's frame.
+// A box holding it with margin 0 beats one holding it only with margin; then the nearest centre wins.
+HD inline int objectBoxOfDot(float x, float y, float z, const ObjectBox* boxes, int numBoxes,
+                             float margin, float& xb, float& yb, float& zb)
+{
+  int best = -1;
+  bool bestReal = false;       // the best box holds the dot with margin 0
+  float bestDistance2 = 0.0f;  // squared distance from the best box's centre, metres^2
+  float bestX = 0.0f, bestY = 0.0f, bestZ = 0.0f;
+  for (int i = 0; i < numBoxes; ++i) {
+    const ObjectBox& box = boxes[i];
+    float xi; float yi; float zi;
+    applyTransform(x, y, z, box.vehicleToBox, xi, yi, zi);
+    const float ax = fabsf(xi), ay = fabsf(yi), az = fabsf(zi);
+    if (ax > box.halfSize[0] + margin) continue;
+    if (ay > box.halfSize[1] + margin) continue;
+    if (az > box.halfSize[2] + margin) continue;
+    const bool real = ax <= box.halfSize[0] && ay <= box.halfSize[1] && az <= box.halfSize[2];
+    const float distance2 = xi * xi + yi * yi + zi * zi;
+    const bool wins = best < 0 || (real && !bestReal) ||
+                      (real == bestReal && distance2 < bestDistance2);
+    if (!wins) continue;
+    best = i;
+    bestReal = real;
+    bestDistance2 = distance2;
+    bestX = xi; bestY = yi; bestZ = zi;
+  }
+  xb = bestX; yb = bestY; zb = bestZ;
+  return best;
+}
+
+// Box frame -> world frame for one object at one frame: one entry of the object's path.
+// vehicleToWorld is the vehicle's pose at the frame the box belongs to.
+HD inline void boxToWorld(const ObjectBox& box, const Transform& vehicleToWorld, Transform& out)
+{
+  Transform boxToVehicle;
+  invertTransform(box.vehicleToBox, boxToVehicle);
+  composeTransforms(boxToVehicle, vehicleToWorld, out);
+}
+
+// ===== Objects on the picture =====
+
+// One object for one picture. boxToCamera is box -> world joined with world -> camera.
+struct ObjectOnPicture {
+  Transform boxToCamera;
+  int present;    // 0: draw none of its dots
+  int onlyStep;   // draw only the dots of this step; -1: draw every step's dots
+};
 
 // ===== Camera photos =====
 
@@ -213,6 +267,33 @@ HD inline bool cameraToPixel(float x, float y, float z, const CameraModel& camer
   u = camera.fx * x / z + camera.cx;
   v = camera.fy * y / z + camera.cy;
   return true;
+}
+
+// ===== Sky =====
+
+// Sine of the angle above the horizon that pixel (u, v) looks along: 0 at the horizon, 1 straight up,
+// negative below. camera.toCamera is world -> camera; world y is down.
+HD inline float pixelUp(float u, float v, const CameraModel& camera)
+{
+  const float x = (u - camera.cx) / camera.fx;   // the pixel's direction in the camera frame, z = 1
+  const float y = (v - camera.cy) / camera.fy;
+  // The direction's world y: row 1 of the rotation's transpose times (x, y, 1).
+  const float worldY = camera.toCamera.R[0][1] * x + camera.toCamera.R[1][1] * y + camera.toCamera.R[2][1];
+  return -worldY / sqrtf(x * x + y * y + 1.0f);
+}
+
+const Color skyHorizon = {205, 222, 240};   // pale, at and below the horizon
+const Color skyZenith = {70, 125, 205};     // deeper blue, straight up
+
+// The sky's colour for pixelUp's value: skyHorizon at 0 and below, skyZenith at 1, a straight mix between.
+HD inline Color skyColor(float up)
+{
+  const float t = up < 0.0f ? 0.0f : (up > 1.0f ? 1.0f : up);
+  Color c;
+  c.r = (unsigned char)(skyHorizon.r + (skyZenith.r - skyHorizon.r) * t + 0.5f);
+  c.g = (unsigned char)(skyHorizon.g + (skyZenith.g - skyHorizon.g) * t + 0.5f);
+  c.b = (unsigned char)(skyHorizon.b + (skyZenith.b - skyHorizon.b) * t + 0.5f);
+  return c;
 }
 
 // ===== Height grid =====
@@ -335,6 +416,38 @@ HD inline int groundNearestCorner(int t, const float weight[3])
   const float alongX = t == 0 ? weight[1] : weight[0] + weight[1];   // 0 at corners 0 and 2, 1 at corners 1 and 3
   const float alongZ = t == 0 ? weight[2] : weight[1] + weight[2];   // 0 at corners 0 and 1, 1 at corners 2 and 3
   return (alongX >= 0.5f ? 1 : 0) + (alongZ >= 0.5f ? 2 : 0);
+}
+
+// ===== Collisions =====
+
+// A box seen from above, turned about the vertical only, with its height range. World x-z, metres; y is down.
+struct GroundBox {
+  float x, z;                    // centre
+  float dirX, dirZ;              // the length axis, length 1
+  float halfWidth, halfLength;
+  float yTop, yBottom;           // yTop <= yBottom
+};
+
+// Half the length of b's shadow on the direction (ux, uz) (length 1).
+HD inline float groundBoxShadowRadius(const GroundBox& b, float ux, float uz)
+{
+  const float alongLength = fabsf(b.dirX * ux + b.dirZ * uz);
+  const float alongWidth = fabsf(b.dirZ * ux - b.dirX * uz);   // width axis: (dirZ, -dirX)
+  return b.halfLength * alongLength + b.halfWidth * alongWidth;
+}
+
+// True if the boxes overlap; touching edges count. From above: no gap on any of the 4 edge directions
+// (separating axes); and the height ranges overlap.
+HD inline bool boxesTouch(const GroundBox& a, const GroundBox& b)
+{
+  if (a.yBottom < b.yTop || b.yBottom < a.yTop) return false;
+  const float axes[4][2] = {{a.dirX, a.dirZ}, {a.dirZ, -a.dirX}, {b.dirX, b.dirZ}, {b.dirZ, -b.dirX}};
+  for (int k = 0; k < 4; k++) {
+    const float ux = axes[k][0], uz = axes[k][1];
+    const float gap = fabsf((b.x - a.x) * ux + (b.z - a.z) * uz);   // between the two shadows' centres
+    if (gap > groundBoxShadowRadius(a, ux, uz) + groundBoxShadowRadius(b, ux, uz)) return false;
+  }
+  return true;
 }
 
 #endif

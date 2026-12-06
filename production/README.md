@@ -13,8 +13,9 @@ Two pipelines, on the GPU, with nothing from outside this folder:
 | `waymo/` | Stage 1: `convert.py` (Parquet → plain `.bin` files), `waymofile.h` (reads them), `inspect_segment.py`, `wod_tables.py`, `DATA_FORMAT.md` |
 | `adapters/` | The only code that knows Waymo: `waymo_adapter.h` (Waymo numbers → ours), `waymo_frame.h` (the loaders) |
 | `generic/` | No Waymo knowledge. `geometry.h` (all CPU + GPU math, by step), `kernels.cuh` (every kernel), `launch.cuh` (host functions that run a kernel, `CHECK`), `point.h`, `color.h`, `pointcloud.h` (the cloud file), `range_image.h`, `photo.h`, `moving_objects.h`, `ground.h` and `pano_cpu.h` (host only), `groundfile.h` (the ground file) |
-| `*.cu` | Programs: `waymo_to_points`, `merge_drive` (pipeline 1), `viewer` (pipeline 2), and the checks `check_held_out`, `check_points_in_boxes`, `check_camera_pixels` |
-| `viewer/` | The viewer's web side: `server.py` (page keys in, JPEG out), `index.html`, `replay.py` (scripted walk with timings) |
+| `*.cu` | Programs: `waymo_to_points`, `merge_drive` (pipeline 1), and the checks `check_held_out`, `check_points_in_boxes`, `check_camera_pixels` |
+| `replay/` | The replay viewer (pipeline 2): `viewer.cu` (the drawing program), `server.py` (page keys in, JPEG out), `index.html`, `replay.py` (scripted walk with timings) |
+| `sim/` | The sim, no drawing: `paths.h` (positions as metres along a recorded path), `collisions.cu` (which boxes touch in an objects file); it reads and writes objects files, which the replay viewer shows |
 | `tests/` | CPU tests (`run.sh`, g++) and GPU tests (`run_gpu.sh`) |
 | `run.py` | Pipeline 1's driver: compiles what is out of date, runs a program |
 | `nvcc.sh` | The one place for nvcc flags |
@@ -40,11 +41,11 @@ floats are fine. Axes in every frame: x right, y down, z forward.
 
 ## Pipeline 2: point cloud → picture (the viewer)
 
-`viewer.cu` loads a cloud onto the GPU once, then for every line on stdin
+`replay/viewer.cu` loads a cloud onto the GPU once, then for every line on stdin
 (five move amounts, see `applyMove`) draws one 640 × 480 picture in two passes:
 `colorKernel` keeps the nearest dot per pixel (depth and dot number glued into
 one 64-bit note, `atomicMin`), `resolveKernel` paints each pixel that dot's
-colour. `viewer/server.py` drives it and serves the page.
+colour. `replay/server.py` drives it and serves the page.
 
 With `--ground <ground file>` the viewer also draws a solid ground, and with
 `--walk` its camera stays 1.7 m above that ground (`groundYAt`). `build_ground.cu`
@@ -57,7 +58,7 @@ per square of four neighbouring cells into the same notes as the dots.
 ```sh
 production/nvcc.sh production/build_ground.cu -o production/build/build_ground
 production/build/build_ground <cloud.bin> <ground.bin> [<cloud without ground dots.bin>]
-python production/viewer/server.py --renderer production/build/viewer --scene <cloud.bin> --ground <ground.bin> [--walk] --port 8000
+python production/replay/server.py --renderer production/build/viewer --scene <cloud.bin> --ground <ground.bin> [--walk] --port 8000
 ```
 
 ## Run
@@ -83,8 +84,8 @@ python production/run.py <segment> --pixel-check 150                  # step 10
 
 # Pipeline 2: look at a cloud (VS Code forwards the port; open http://localhost:8000 on the Mac;
 # a server started inside tmux needs the port added by hand in the Ports panel)
-production/nvcc.sh production/viewer.cu -o production/build/viewer
-python production/viewer/server.py --renderer production/build/viewer \
+production/nvcc.sh production/replay/viewer.cu -o production/build/viewer
+python production/replay/server.py --renderer production/build/viewer \
     --scene production/output/<segment>/<segment>_world_static_color.bin --port 8000
 
 # Tests

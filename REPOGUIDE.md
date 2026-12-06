@@ -35,7 +35,7 @@ production programs (compiled and started by production/run.py into production/b
    merge_drive     ─► output/<segment>/<segment>_world[_static][_color][_holdFFFF].bin
    check_held_out, check_points_in_boxes, check_camera_pixels ─► printed check results
    ▼
-production/viewer.cu ◄── production/viewer/server.py ◄── browser (http://localhost:<port>)
+production/replay/viewer.cu ◄── production/replay/server.py ◄── browser (http://localhost:<port>)
 ```
 
 `production/output` links to `~/data/pointwalk_out`. The experiment's output
@@ -67,7 +67,11 @@ is `~/data/pointwalk_out/experiments/gsplat/<segment>/`.
 | `check_points_in_boxes.cu` | Step 9 check: our dots per Waymo box vs Waymo's count, mirrored-box control | `geometry.h` (`insideObjectBox`), `adapters/waymo_frame.h`; `run.py --count-check` |
 | `check_camera_pixels.cu` | Step 10 check: our pixel per dot vs Waymo's `lidar_camera_projection` | `geometry.h` (`cameraToPixel`), `photo.h`, `adapters/waymo_frame.h`; `run.py --pixel-check F` |
 | `build_ground.cu` | A cloud → its ground file: lowest dot per 10 cm cell (GPU), then cleaned and smoothed (CPU); optionally also the cloud without its ground dots | `launch.cuh` (`fillHeightGridGPU`), `ground.h`, `groundfile.h`, `pointcloud.h` |
-| `viewer.cu` | Pipeline 2: the viewer's drawing program, a line protocol on stdin/stdout (described at its top); `--ground <file>` also draws build_ground's solid ground, `--walk` keeps the camera at eye height above it | `geometry.h` (`CameraModel`, `setPose`, `Packed`, `Pose`, `applyMove`), `kernels.cuh` (`colorKernel`, `groundMeshKernel`, `resolveKernel`), `ground.h`, `groundfile.h`, `pointcloud.h`, `launch.cuh` (`CHECK`); started by `viewer/server.py` and `viewer/replay.py` |
+| `split_objects.cu` | Every frame → an objects file (each labelled object's dots in its box frame, and its path) and the world-frame cloud of the remaining dots | `adapters/*`, `launch.cuh` (`objectBoxOfDotsGPU`), `geometry.h` (`boxToWorld`), `objectfile.h`, `pointcloud.h` |
+| `borrow_colors.cu` | A point-cloud file or an objects file → the same with grey dots given the colour of a photo-coloured dot within 5 cm (host only) | `borrow_color.h`, `pointcloud.h`, `objectfile.h` |
+| `drop_strays.cu` | A point-cloud file → the same cloud without dots that have almost no dot near them (host only) | `stray_dots.h`, `pointcloud.h` |
+| `mirror_objects.cu` | An objects file → the same objects with each vehicle's better seen side mirrored onto its other side (host only) | `objectfile.h`, `object_mirror.h` |
+| `clean_objects.cu` | An objects file + a ground file → the objects without their dots at road height (host only) | `objectfile.h`, `object_ground.h`, `groundfile.h`, `ground.h` (`GroundDotSettings`) |
 
 ### production/generic/ (no Waymo knowledge)
 
@@ -76,11 +80,18 @@ is `~/data/pointwalk_out/experiments/gsplat/<segment>/`.
 | `cpu_and_gpu.h` | The `HD` macro | `geometry.h` |
 | `point.h`, `color.h` | `Point` (x, y, z), `Color` (r, g, b), written straight to disk | almost everything |
 | `geometry.h` | All CPU + GPU math, by step: `Transform`, `applyTransform`, `setPose` (1), glued depth + dot number (2), `Pose`/`applyMove` (3), pano (4), unprojection (7), compose/invert (8), boxes (9), `CameraModel` (lens + `toCamera`) and camera pixel (10), `HeightGrid`/`cellOf`, ground heights and the ground mesh's triangle math | kernels, launch, adapters, every program, most tests |
-| `kernels.cuh` | Every kernel: `colorKernel`, `resolveKernel` (2), `panoDepthKernel` (4), `rangeToVehicleKernel` (7), `applyTransformsKernel` (8), `dropInObjectBoxesKernel` (9), `colorFromPhotoKernel` (10), `fillHeightGridKernel`, `groundMeshKernel` | `launch.cuh`, `viewer.cu`, GPU tests |
+| `kernels.cuh` | Every kernel: `colorKernel`, `resolveKernel` (2), `panoDepthKernel` (4), `rangeToVehicleKernel` (7), `applyTransformsKernel` (8), `dropInObjectBoxesKernel` (9), `colorFromPhotoKernel` (10), `fillHeightGridKernel`, `groundMeshKernel`, `objectBoxOfDotsKernel`, `objectColorKernel`, `skyKernel` | `launch.cuh`, `viewer.cu`, GPU tests |
 | `launch.cuh` | Host functions that copy in, launch a kernel and copy back (`rangeToVehicleGPU`, `applyTransformsGPU`, ...), and `CHECK` | every production program, GPU tests |
 | `range_image.h` | `SensorModel` (fixed for a drive), `RangeFrame` (one per frame) | `launch.cuh`, `adapters/waymo_frame.h` |
 | `ground.h` | Host only: a filled height grid → ground heights, colours and quads (`gridOverCloud`, `groundFromCells`, `groundQuads`, `groundRoughness`) | `build_ground.cu`, `viewer.cu`, `tests/test_ground.cpp`, `tests/test_ground_mesh_kernel.cu` |
 | `groundfile.h` | Read and write the `PWGROUND1` ground file | `build_ground.cu`, `viewer.cu`, `tests/test_ground.cpp` |
+| `objectfile.h` | Host only: `ObjectShape`, `PathEntry`, `ObjectTrack`, `ObjectSet`; read and write the `PWOBJECTS1` objects file | `split_objects.cu`, `tests/test_objectfile.cpp` |
+| `borrow_color.h` | Host only: `borrowColors`, `isGrey`, `borrowColorRadius` | `borrow_colors.cu`, `tests/test_borrow_color.cpp` |
+| `dotgrid.h` | Host only: `dotCell`, `dotCellKey`, a grid of cubic cells for finding the dots near a dot | `borrow_color.h`, `stray_dots.h` |
+| `stray_dots.h` | Host only: `findStrayDots`, `strayRadius`, `strayMinNeighbours` | `drop_strays.cu`, `tests/test_stray_dots.cpp` |
+| `object_mirror.h` | Host only: `mirrorVehicleDots`, each vehicle keeps its denser half and gets that half's mirror image | `mirror_objects.cu`, `tests/test_object_mirror.cpp` |
+| `object_ground.h` | Host only: `objectDotsOffGround`, an object's dots against the ground's height grid | `clean_objects.cu`, `tests/test_object_ground.cpp` |
+| `worldstate.h` | Host only: `pathEntryAt` (the path entry nearest a clock time), `pathIsParked`, `pathMedianEntry`, `fixedEntries` (the one entry a parked path stays at), `objectsOnPicture` (one `ObjectOnPicture` row per track for one picture) | `viewer.cu`, `tests/test_path_is_parked.cpp`, `tests/test_parked_pose.cpp`, `tests/test_path_entry_at.cpp`, `tests/test_objects_on_picture.cpp` |
 | `moving_objects.h` | Step 9, host only: `findMovingObjects`, `keepMovingBoxes`, `movingObjectMinTravel` | `adapters/waymo_frame.h`, `merge_drive.cu`, `check_held_out.cu`, `tests/test_moving_objects.cpp` |
 | `pano_cpu.h` | Step 4, host only: `panoDepthCPU`, the CPU 360 depth picture | `tests/test_pano.cpp` |
 | `photo.h` | Step 10: `Photo`, `ReferencePixel` | `launch.cuh`, `adapters/waymo_frame.h`, `merge_drive.cu`, `check_camera_pixels.cu` |
@@ -104,13 +115,21 @@ is `~/data/pointwalk_out/experiments/gsplat/<segment>/`.
 | `DATA_FORMAT.md` | What Waymo stores, and the byte layout `convert.py` writes |
 | `requirements.txt` | Packages for the converter (covered by the top-level one) |
 
-### production/viewer/ (the viewer's web side)
+### production/replay/ (the replay viewer: drawing program and web side)
 
 | File | What | Connects to |
 | --- | --- | --- |
-| `server.py` | Web server: page keys in, JPEG out; binds 127.0.0.1 | starts `build/viewer`; serves `index.html` |
-| `index.html` | The page at `http://localhost:<port>`: keys, picture, timings | talks to `server.py` |
+| `viewer.cu` | Pipeline 2: the viewer's drawing program, a line protocol on stdin/stdout (described at its top); `--ground <file>` also draws build_ground's solid ground, `--walk` keeps the camera at eye height above it, `--sky` paints empty pixels as sky (`skyKernel`), `--objects <file>` draws an objects file's objects at the clock time (`objectColorKernel`, `worldstate.h`, `objectfile.h`) | `geometry.h` (`CameraModel`, `setPose`, `Packed`, `Pose`, `applyMove`), `kernels.cuh` (`colorKernel`, `groundMeshKernel`, `resolveKernel`), `ground.h`, `groundfile.h`, `pointcloud.h`, `launch.cuh` (`CHECK`); started by `viewer/server.py` and `viewer/replay.py` |
+| `server.py` | Web server: page keys in, JPEG out; binds 127.0.0.1; `--objects` passes the objects file and the page's clock (`c=` seconds) on | starts `build/viewer`; serves `index.html` |
+| `index.html` | The page at `http://localhost:<port>`: keys, picture, timings; with objects a clock (Space play / pause, `,` `.` one frame, `0` to the start) | talks to `server.py` |
 | `replay.py` | Scripted 10 s walk: `walk.mp4`, `walk_timing.csv`, `walk_timing.png` | starts `build/viewer` |
+
+### production/sim/ (the sim: no drawing; reads and writes objects files, which the replay viewer shows)
+
+| File | What | Connects to |
+| --- | --- | --- |
+| `paths.h` | Host only: a recorded path as metres along it (`pathDistances`, written by the user) | `tests/test_path_distances.cpp` |
+| `collisions.cu` | Every recorded frame of an objects file: which boxes touch (`touchingPairs`), how deep, by type | `generic/worldstate.h`, `generic/objectfile.h` |
 
 ### production/tests/
 
@@ -124,6 +143,13 @@ CPU tests, `production/tests/run.sh` (g++, from `production/`, binaries in `buil
 | `test_transforms.cpp` | `composeTransforms`, `invertTransform` (step 8) |
 | `test_waymo_pose_per_box.cpp` | `waymoVehicleToWorldPerBox` (step 8) |
 | `test_inside_object_box.cpp` | `insideObjectBox` (step 9) |
+| `test_object_box_of_dot.cpp`, `test_box_to_world.cpp`, `test_objectfile.cpp`, `test_object_ground.cpp` | CPU: `objectBoxOfDot` (which box owns a dot); `boxToWorld` (one path entry); the objects file; `objectDotsOffGround` |
+| `test_path_is_parked.cpp`, `test_parked_pose.cpp` | CPU: `pathIsParked` (a vehicle or sign whose centre stays near its first place); `pathMedianEntry`, `fixedEntries` (the entry a parked path stays at) |
+| `test_path_entry_at.cpp`, `test_objects_on_picture.cpp` | CPU: `pathEntryAt` (nearest path entry, -1 outside the path's time span); `objectsOnPicture` (present, pose joined with the camera, step) |
+| `test_object_mirror.cpp`, `test_borrow_color.cpp` | CPU: `mirrorVehicleDots`; `borrowColors` against a check of every pair |
+| `test_stray_dots.cpp` | CPU: `findStrayDots` against a check of every pair |
+| `test_sky.cpp`, `test_sky_kernel.cu` | CPU: `pixelUp`, `skyColor`; GPU: `skyKernel` vs the same pass on the CPU |
+| `test_object_color_kernel.cu` | GPU: `objectColorKernel` (object dots drawn through their object's pose) vs the same pass on the CPU |
 | `test_waymo_box.cpp` | `waymoBoxToObjectBox` (step 9) |
 | `test_moving_objects.cpp` | `findMovingObjects`, `keepMovingBoxes` (step 9) |
 | `test_camera_pixel.cpp` | `cameraToPixel` (step 10) |
@@ -142,6 +168,7 @@ GPU tests, `production/tests/run_gpu.sh`:
 | `test_range_to_vehicle_gpu.cu` | `rangeToVehicleGPU` |
 | `test_apply_transforms_kernel.cu` | `applyTransformsKernel` |
 | `test_drop_in_object_boxes_kernel.cu` | `dropInObjectBoxesKernel` (reads `data/10023947602400723454_1120_000_1140_000`) |
+| `test_object_box_of_dots_kernel.cu` | `objectBoxOfDotsKernel` and `objectBoxOfDotsGPU` against a CPU loop (reads `data/10023947602400723454_1120_000_1140_000`) |
 | `test_color_from_photo_kernel.cu` | `colorFromPhotoKernel` (same data) |
 
 Not tested inside production: `panoDepthKernel` against `panoDepthCPU`

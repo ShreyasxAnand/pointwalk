@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Drive build/viewer through a fixed 10 s walk; write walk.mp4 (or .gif), walk_timing.csv and .png.
-Usage: python viewer/replay.py --renderer build/viewer --scene <cloud>.bin --out <folder> [--start-pose FILE]"""
+Usage: python replay/replay.py --renderer build/viewer --scene <cloud>.bin --out <folder> [--start-pose FILE]"""
 import argparse
 import csv
 import math
