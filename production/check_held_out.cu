@@ -13,7 +13,7 @@
 #include "generic/geometry.h"           // Transform, composeTransforms, invertTransform,
                                         // sphericalToSensor, sensorToPano, rangeMinReturn
 #include "generic/range_image.h"        // SensorModel, RangeFrame
-#include "generic/launch.cuh"           // rangeToVehicleGPU, vehicleToWorldGPU, panoDepthGPU, panoEmpty,
+#include "generic/launch.cuh"           // rangeToVehicleGPU, applyTransformsGPU, panoDepthGPU, panoEmpty,
                                         // dropInObjectBoxesGPU
 #include "generic/moving_objects.h"     // movingObjectMinTravel
 #include "adapters/waymo_frame.h"       // loadWaymoSensor, loadWaymoFrame, loadWaymoPoses, waymoPositionOf,
@@ -92,7 +92,7 @@ int main(int argc, char** argv) {
   }
   if (compensate) {
     if (!loadWaymoCompensation(folder.c_str(), frame, laser, poses[frame], sensor.H, sensor.W, captureToFrame)) return 1;
-    if (!vehicleToWorldGPU(framePoints, rangeFrame.ranges, captureToFrame, compensatedPoints)) return 1;
+    if (!applyTransformsGPU(framePoints, rangeFrame.ranges, captureToFrame, compensatedPoints)) return 1;
     framePoints.swap(compensatedPoints);
   }
   if (staticScene) {
@@ -121,7 +121,7 @@ int main(int argc, char** argv) {
   if (!rangeToVehicleGPU(sensor, otherFrame, vehiclePoints)) return 1;
   if (compensate) {
     if (!loadWaymoCompensation(folder.c_str(), other, laser, poses[other], sensor.H, sensor.W, captureToFrame)) return 1;
-    if (!vehicleToWorldGPU(vehiclePoints, otherFrame.ranges, captureToFrame, compensatedPoints)) return 1;
+    if (!applyTransformsGPU(vehiclePoints, otherFrame.ranges, captureToFrame, compensatedPoints)) return 1;
     vehiclePoints.swap(compensatedPoints);
   }
   if (staticScene) {
@@ -132,7 +132,7 @@ int main(int argc, char** argv) {
   Transform otherToWorld;
   waymoVehicleToWorld(poses[other], origin, otherToWorld);
   const std::vector<Transform> otherToWorldOfBox(vehiclePoints.size(), otherToWorld);
-  if (!vehicleToWorldGPU(vehiclePoints, otherFrame.ranges, otherToWorldOfBox, worldPoints)) return 1;
+  if (!applyTransformsGPU(vehiclePoints, otherFrame.ranges, otherToWorldOfBox, worldPoints)) return 1;
   std::vector<Point> pts;
   for (size_t box = 0; box < worldPoints.size(); box++)
     if (otherFrame.ranges[box] > rangeMinReturn) pts.push_back(worldPoints[box]);

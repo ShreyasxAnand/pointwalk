@@ -38,7 +38,7 @@ std::vector<Packed> notesCPU(const std::vector<Point>& pts, const CameraModel& c
   for (size_t i = 0; i < pts.size(); i++) {
     float xc, yc, zc, u, v;
     applyTransform(pts[i].x, pts[i].y, pts[i].z, cam.toCamera, xc, yc, zc);
-    if (!cameraToPixel(xc, yc, zc, cam, u, v)) continue;
+    if (!cameraToPixel(xc, yc, zc, cam, u, v) || zc < viewerNearDepth) continue;
     const int px = (int)floorf(u), py = (int)floorf(v);
     if (px < 0 || px >= cam.width || py < 0 || py >= cam.height) continue;
     const Packed glued = packDepthIndex(zc, (unsigned int)i);
@@ -115,6 +115,12 @@ int main() {
     // Dot 0 at 5 m, dot 1 at exactly 0.1 m on the same pixel: dot 1 would win if drawn.
     std::vector<Packed> n = handNotes({{0.0f, 0.0f, 5.0f}, {0.0f, 0.0f, cameraMinDepth}});
     report("a2. dot at exactly cameraMinDepth is not drawn: centre keeps dot 0", n[centre] == packDepthIndex(5.0f, 0));
+  }
+  {
+    // Dot 1 at 0.5 m, nearer than viewerNearDepth (1 m), on the same pixel as dot 0 at 5 m.
+    std::vector<Packed> n = handNotes({{0.0f, 0.0f, 5.0f}, {0.0f, 0.0f, 0.5f}, {0.0f, 0.0f, viewerNearDepth}});
+    report("a6. dot at 0.5 m (nearer than viewerNearDepth) not drawn; dot at exactly 1 m drawn",
+           n[centre] == packDepthIndex(viewerNearDepth, 2));
   }
   {
     std::vector<Packed> n = handNotes({{0.0f, 0.0f, -5.0f}, {10.0f, 0.0f, 1.0f}, {0.0f, -9.0f, 2.0f}});

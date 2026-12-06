@@ -8,7 +8,7 @@
 #include "generic/point.h"              // Point
 #include "generic/geometry.h"           // ObjectBox, insideObjectBox, rangeMinReturn
 #include "generic/range_image.h"        // SensorModel, RangeFrame
-#include "generic/launch.cuh"           // rangeToVehicleGPU, vehicleToWorldGPU, CHECK
+#include "generic/launch.cuh"           // rangeToVehicleGPU, applyTransformsGPU, CHECK
 #include "adapters/waymo_frame.h"       // loadWaymoSensor, loadWaymoFrame, loadWaymoPoses,
                                         // loadWaymoObjectBoxes, waymoFrameExists
 
@@ -74,7 +74,7 @@ int main(int argc, char** argv) {
     if (!rangeToVehicleGPU(sensor, rangeFrame, vehiclePoints)) return 1;
     if (compensate) {   // capture time -> frame instant, where the boxes are
       if (!loadWaymoCompensation(folder.c_str(), frame, laser, poses[frame], sensor.H, sensor.W, captureToFrame)) return 1;
-      if (!vehicleToWorldGPU(vehiclePoints, rangeFrame.ranges, captureToFrame, compensatedPoints)) return 1;
+      if (!applyTransformsGPU(vehiclePoints, rangeFrame.ranges, captureToFrame, compensatedPoints)) return 1;
       vehiclePoints.swap(compensatedPoints);
     }
     frames++;

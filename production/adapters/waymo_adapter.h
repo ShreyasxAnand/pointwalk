@@ -10,14 +10,13 @@
 #include "../waymo/waymofile.h"       // WaymoLaserCalibration, WaymoPose, WaymoBox, WaymoCameraCalibration
 #include "../generic/geometry.h"     // Transform, ObjectBox, CameraModel, invertTransform
 
-// One tilt per row (radians, positive down); false if the beam table size is not H.
+// Top lidar: one tilt per row (radians, positive down); false if the beam table size is not H.
 // Waymo lists beams lowest first, up positive; row 0 is the top: reverse, negate.
-inline bool waymoTiltOfRow(const WaymoLaserCalibration& cal, int H,
+inline bool waymoTopLidarTilt(const WaymoLaserCalibration& cal, int H,
                            std::vector<float>& tiltOfRow)
 {
   if (static_cast<int>(cal.beamValues.size()) != H) {
-    fprintf(stderr, "laser %d: beam table has %d entries, the range image has %d rows "
-                    "(lasers 2 to 5 have no beam table and are not supported yet)\n",
+    fprintf(stderr, "laser %d: beam table has %d entries, the range image has %d rows\n",
             cal.laser, static_cast<int>(cal.beamValues.size()), H);
     return false;
   }
@@ -26,6 +25,19 @@ inline bool waymoTiltOfRow(const WaymoLaserCalibration& cal, int H,
     tiltOfRow[row] = -static_cast<float>(cal.beamValues[H - 1 - row]);
   }
   return true;
+}
+
+// Side lidars (lasers 2-5, no beam table): one tilt per row (radians, positive down), rows evenly
+// spread from beamMin to beamMax (Waymo: up positive), each at the centre of its slice; row 0 is the top.
+inline void waymoSideLidarTilt(const WaymoLaserCalibration& cal, int H,
+                               std::vector<float>& tiltOfRow)
+{
+  tiltOfRow.resize(H);
+  const double slice = (cal.beamMax - cal.beamMin) / H;
+  for (int row = 0; row < H; row++) {
+    const double up = cal.beamMax - (row + 0.5) * slice;   // waymo angle, up = positive
+    tiltOfRow[row] = -static_cast<float>(up);  // switch to our convention, positive = down
+  }
 }
 
 // One turn per column centre (radians, positive right), from the sensor's forward.
@@ -116,6 +128,20 @@ inline void waymoBoxToObjectBox(const WaymoBox& box, int object, ObjectBox& out)
   out.halfSize[0] = static_cast<float>(box.size[1] / 2);   // width
   out.halfSize[1] = static_cast<float>(box.size[2] / 2);   // height
   out.halfSize[2] = static_cast<float>(box.size[0] / 2);   // length
+}
+
+// Our own vehicle as an ObjectBox, for dropping lidar self-hits: 5.2 m x 2.4 m, every height,
+// centred at x_W = +1.45 m (Waymo's origin is near the rear axle; mounts span -1.15 to +4.07 m).
+inline void waymoEgoBox(ObjectBox& out)
+{
+  const double M[12] = { 1, 0, 0, 1.45,   0, 1, 0, 0,   0, 0, 1, 0 };
+  Transform boxToVehicle;
+  waymoMatrixToTransform(M, boxToVehicle);
+  invertTransform(boxToVehicle, out.vehicleToBox);
+  out.object = -1;
+  out.halfSize[0] = 1.2f;     // width
+  out.halfSize[1] = 1.0e4f;   // height: all
+  out.halfSize[2] = 2.6f;     // length
 }
 
 // ===== Cameras =====

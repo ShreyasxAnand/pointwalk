@@ -32,7 +32,7 @@ inline void waymoRangePath(char* path, size_t size, const char* folder, int fram
   snprintf(path, size, "%s/range/frame%04d_laser%d.bin", folder, frame, laser);
 }
 
-// One laser's SensorModel (laser 1 is the top). H and W come from frame 0's range image,
+// One laser's SensorModel (laser 1 is the top; 2-5 have no beam table). H and W come from frame 0's range image,
 // which convert.py always writes; a laser's image size is fixed for a drive.
 inline bool loadWaymoSensor(const char* folder, int laser, SensorModel& sensor) {
   char calibrationPath[1024];
@@ -55,7 +55,8 @@ inline bool loadWaymoSensor(const char* folder, int laser, SensorModel& sensor) 
   sensor.H = image.H;
   sensor.W = image.W;
 
-  if (!waymoTiltOfRow(*cal, sensor.H, sensor.tiltOfRow)) return false;
+  if (cal->beamValues.empty()) waymoSideLidarTilt(*cal, sensor.H, sensor.tiltOfRow);
+  else if (!waymoTopLidarTilt(*cal, sensor.H, sensor.tiltOfRow)) return false;
   waymoTurnOfColumn(*cal, sensor.W, sensor.turnOfColumn);
   waymoSensorToVehicle(*cal, sensor.mount);
   return true;

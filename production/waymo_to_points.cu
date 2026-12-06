@@ -12,7 +12,7 @@
 #include "generic/pointcloud.h"         // writePointCloud
 #include "generic/geometry.h"           // rangeMinReturn
 #include "generic/range_image.h"        // SensorModel, RangeFrame
-#include "generic/launch.cuh"           // rangeToVehicleGPU, vehicleToWorldGPU
+#include "generic/launch.cuh"           // rangeToVehicleGPU, applyTransformsGPU
 #include "adapters/waymo_frame.h"       // loadWaymoSensor, loadWaymoFrame, loadWaymoPoses,
                                         // loadWaymoCompensation
 
@@ -76,7 +76,7 @@ int main(int argc, char** argv) {
       return 1;
     }
     if (!loadWaymoCompensation(folder.c_str(), frame, laser, poses[frame], sensor.H, sensor.W, captureToFrame)) return 1;
-    if (!vehicleToWorldGPU(boxPoints, rangeFrame.ranges, captureToFrame, compensated)) return 1;
+    if (!applyTransformsGPU(boxPoints, rangeFrame.ranges, captureToFrame, compensated)) return 1;
     boxPoints.swap(compensated);
   }
   printf("motion compensation: %s\n", compensate ? "on" : (laser == 1 ? "off" : "off (no per-box poses for this laser)"));

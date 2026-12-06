@@ -12,7 +12,7 @@ Two pipelines, on the GPU, with nothing from outside this folder:
 | --- | --- |
 | `waymo/` | Stage 1: `convert.py` (Parquet → plain `.bin` files), `waymofile.h` (reads them), `inspect_segment.py`, `wod_tables.py`, `DATA_FORMAT.md` |
 | `adapters/` | The only code that knows Waymo: `waymo_adapter.h` (Waymo numbers → ours), `waymo_frame.h` (the loaders) |
-| `generic/` | No Waymo knowledge. `geometry.h` (all CPU + GPU math, by step), `kernels.cuh` (every kernel), `launch.cuh` (host functions that run a kernel, `CHECK`), `point.h`, `color.h`, `pointcloud.h` (the cloud file), `range_image.h`, `photo.h`, `moving_objects.h` and `pano_cpu.h` (host only) |
+| `generic/` | No Waymo knowledge. `geometry.h` (all CPU + GPU math, by step), `kernels.cuh` (every kernel), `launch.cuh` (host functions that run a kernel, `CHECK`), `point.h`, `color.h`, `pointcloud.h` (the cloud file), `range_image.h`, `photo.h`, `moving_objects.h`, `ground.h` and `pano_cpu.h` (host only), `groundfile.h` (the ground file) |
 | `*.cu` | Programs: `waymo_to_points`, `merge_drive` (pipeline 1), `viewer` (pipeline 2), and the checks `check_held_out`, `check_points_in_boxes`, `check_camera_pixels` |
 | `viewer/` | The viewer's web side: `server.py` (page keys in, JPEG out), `index.html`, `replay.py` (scripted walk with timings) |
 | `tests/` | CPU tests (`run.sh`, g++) and GPU tests (`run_gpu.sh`) |
@@ -29,7 +29,7 @@ Two pipelines, on the GPU, with nothing from outside this folder:
 | 2 | Read one range image and the calibration; ranges, grey from intensity | `waymo/waymofile.h`, `adapters/waymo_frame.h` |
 | 3 | Calibration → a tilt per row, a turn per column, the mount | `adapters/waymo_adapter.h` |
 | 4 | Range image → one dot per box, in the vehicle frame (GPU, step 7) | `generic/launch.cuh`, `generic/kernels.cuh`, `generic/geometry.h` |
-| 4a | Motion compensation (default): each dot from the vehicle frame when it was measured to the frame instant (GPU) | `adapters/waymo_adapter.h`, `adapters/waymo_frame.h`, `vehicleToWorldGPU` |
+| 4a | Motion compensation (default): each dot from the vehicle frame when it was measured to the frame instant (GPU) | `adapters/waymo_adapter.h`, `adapters/waymo_frame.h`, `applyTransformsGPU` |
 | 5 | Drop empty boxes, write the point cloud | `generic/pointcloud.h` |
 | 6 | Every frame: pose → vehicleToWorld (re-centred), dots → world frame (GPU, step 8), merge | `merge_drive.cu` |
 | 6a | `--static`: drop the dots inside the boxes of objects that move (GPU, step 9) | `generic/moving_objects.h`, `dropInObjectBoxesKernel` |
@@ -45,6 +45,20 @@ floats are fine. Axes in every frame: x right, y down, z forward.
 `colorKernel` keeps the nearest dot per pixel (depth and dot number glued into
 one 64-bit note, `atomicMin`), `resolveKernel` paints each pixel that dot's
 colour. `viewer/server.py` drives it and serves the page.
+
+With `--ground <ground file>` the viewer also draws a solid ground, and with
+`--walk` its camera stays 1.7 m above that ground (`groundYAt`). `build_ground.cu`
+makes the file from a cloud: `fillHeightGridKernel` keeps the lowest dot of every
+10 cm cell of a grid over world x-z, and `generic/ground.h` cleans the cells
+(strays, cars and bushes out, holes filled, islands removed, heights smoothed
+without crossing curbs). For every picture `groundMeshKernel` draws two triangles
+per square of four neighbouring cells into the same notes as the dots.
+
+```sh
+production/nvcc.sh production/build_ground.cu -o production/build/build_ground
+production/build/build_ground <cloud.bin> <ground.bin> [<cloud without ground dots.bin>]
+python production/viewer/server.py --renderer production/build/viewer --scene <cloud.bin> --ground <ground.bin> [--walk] --port 8000
+```
 
 ## Run
 

@@ -1,11 +1,11 @@
-// GPU test: vehicleToWorldKernel, one transform per box, on a 0xFF-filled buffer with a guard slot:
+// GPU test: applyTransformsKernel, one transform per box, on a 0xFF-filled buffer with a guard slot:
 // empty boxes (by range) become (0, 0, 0), the rest equal applyTransform on the CPU bit for bit.
 
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <vector>
-#include "../generic/kernels.cuh"   // vehicleToWorldKernel
+#include "../generic/kernels.cuh"   // applyTransformsKernel
 #include "../generic/launch.cuh"    // CHECK
 
 int failures = 0;   // how many checks have failed so far
@@ -49,7 +49,7 @@ int main() {
   CHECK(cudaMemcpy(d_vehicleToWorld, vehicleToWorld.data(), N * sizeof(Transform), cudaMemcpyHostToDevice));
   CHECK(cudaMemset(d_worldPoints, 0xFF, (N + 1) * sizeof(Point)));   // garbage, as a reused buffer would hold
 
-  vehicleToWorldKernel<<<1, 256>>>(d_vehiclePoints, d_ranges, d_vehicleToWorld, N, d_worldPoints);
+  applyTransformsKernel<<<1, 256>>>(d_vehiclePoints, d_ranges, d_vehicleToWorld, N, d_worldPoints);
   CHECK(cudaGetLastError());
   CHECK(cudaDeviceSynchronize());
 

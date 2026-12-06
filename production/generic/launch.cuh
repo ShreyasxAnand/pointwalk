@@ -6,7 +6,7 @@
 #include <cstdlib>
 #include <vector>
 #include "color.h"           // Color
-#include "geometry.h"        // Transform, ObjectBox, CameraModel
+#include "geometry.h"        // Transform, ObjectBox, CameraModel, HeightGrid, Packed
 #include "kernels.cuh"       // the kernels these functions launch
 #include "photo.h"           // Photo
 #include "point.h"           // Point
@@ -120,57 +120,57 @@ inline bool rangeToVehicleGPU(const SensorModel& sensor, const RangeFrame& frame
   return true;
 }
 
-// ===== Vehicle frame -> world frame =====
+// ===== One transform per dot =====
 
-// One vehicle -> world Transform per box; all inputs the same length. Empty boxes become (0, 0, 0).
-// On false, worldPoints is unchanged.
-inline bool vehicleToWorldGPU(const std::vector<Point>& vehiclePoints, const std::vector<float>& ranges,
-                              const std::vector<Transform>& vehicleToWorld,
-                              std::vector<Point>& worldPoints) {
-  const size_t numBoxes = vehiclePoints.size();
+// One Transform per box, between any two frames; all inputs the same length. Empty boxes become (0, 0, 0).
+// On false, outPoints is unchanged.
+inline bool applyTransformsGPU(const std::vector<Point>& inPoints, const std::vector<float>& ranges,
+                               const std::vector<Transform>& transforms,
+                               std::vector<Point>& outPoints) {
+  const size_t numBoxes = inPoints.size();
   if (numBoxes == 0) {
-    fprintf(stderr, "vehicleToWorldGPU: no boxes\n");
+    fprintf(stderr, "applyTransformsGPU: no boxes\n");
     return false;
   }
   if (numBoxes > static_cast<size_t>(INT_MAX)) {
-    fprintf(stderr, "vehicleToWorldGPU: %zu boxes, more than an int can count\n", numBoxes);
+    fprintf(stderr, "applyTransformsGPU: %zu boxes, more than an int can count\n", numBoxes);
     return false;
   }
   if (ranges.size() != numBoxes) {
-    fprintf(stderr, "vehicleToWorldGPU: ranges has %zu entries, vehiclePoints has %zu\n", ranges.size(), numBoxes);
+    fprintf(stderr, "applyTransformsGPU: ranges has %zu entries, inPoints has %zu\n", ranges.size(), numBoxes);
     return false;
   }
-  if (vehicleToWorld.size() != numBoxes) {
-    fprintf(stderr, "vehicleToWorldGPU: vehicleToWorld has %zu entries, vehiclePoints has %zu\n",
-            vehicleToWorld.size(), numBoxes);
+  if (transforms.size() != numBoxes) {
+    fprintf(stderr, "applyTransformsGPU: transforms has %zu entries, inPoints has %zu\n",
+            transforms.size(), numBoxes);
     return false;
   }
 
-  Point* d_vehiclePoints;
+  Point* d_inPoints;
   float* d_ranges;
-  Transform* d_vehicleToWorld;
-  Point* d_worldPoints;
-  CHECK(cudaMalloc(&d_vehiclePoints, numBoxes * sizeof(Point)));
+  Transform* d_transforms;
+  Point* d_outPoints;
+  CHECK(cudaMalloc(&d_inPoints, numBoxes * sizeof(Point)));
   CHECK(cudaMalloc(&d_ranges, numBoxes * sizeof(float)));
-  CHECK(cudaMalloc(&d_vehicleToWorld, numBoxes * sizeof(Transform)));
-  CHECK(cudaMalloc(&d_worldPoints, numBoxes * sizeof(Point)));
-  CHECK(cudaMemcpy(d_vehiclePoints, vehiclePoints.data(), numBoxes * sizeof(Point), cudaMemcpyHostToDevice));
+  CHECK(cudaMalloc(&d_transforms, numBoxes * sizeof(Transform)));
+  CHECK(cudaMalloc(&d_outPoints, numBoxes * sizeof(Point)));
+  CHECK(cudaMemcpy(d_inPoints, inPoints.data(), numBoxes * sizeof(Point), cudaMemcpyHostToDevice));
   CHECK(cudaMemcpy(d_ranges, ranges.data(), numBoxes * sizeof(float), cudaMemcpyHostToDevice));
-  CHECK(cudaMemcpy(d_vehicleToWorld, vehicleToWorld.data(), numBoxes * sizeof(Transform), cudaMemcpyHostToDevice));
+  CHECK(cudaMemcpy(d_transforms, transforms.data(), numBoxes * sizeof(Transform), cudaMemcpyHostToDevice));
 
   const int threads = 256;
   const int blocks = static_cast<int>((numBoxes + threads - 1) / threads);   // round up to cover every box
-  vehicleToWorldKernel<<<blocks, threads>>>(d_vehiclePoints, d_ranges, d_vehicleToWorld,
-                                            static_cast<int>(numBoxes), d_worldPoints);
+  applyTransformsKernel<<<blocks, threads>>>(d_inPoints, d_ranges, d_transforms,
+                                             static_cast<int>(numBoxes), d_outPoints);
   CHECK(cudaGetLastError());
   CHECK(cudaDeviceSynchronize());
 
-  worldPoints.resize(numBoxes);
-  CHECK(cudaMemcpy(worldPoints.data(), d_worldPoints, numBoxes * sizeof(Point), cudaMemcpyDeviceToHost));
-  cudaFree(d_vehiclePoints);
+  outPoints.resize(numBoxes);
+  CHECK(cudaMemcpy(outPoints.data(), d_outPoints, numBoxes * sizeof(Point), cudaMemcpyDeviceToHost));
+  cudaFree(d_inPoints);
   cudaFree(d_ranges);
-  cudaFree(d_vehicleToWorld);
-  cudaFree(d_worldPoints);
+  cudaFree(d_transforms);
+  cudaFree(d_outPoints);
   return true;
 }
 
@@ -287,6 +287,48 @@ inline bool colorFromPhotosGPU(const std::vector<Point>& vehiclePoints, const st
   cudaFree(d_ranges);
   cudaFree(d_colors);
   cudaFree(d_pixels);
+  return true;
+}
+
+// ===== Height grid =====
+
+const float heightGridEmpty = 1e30f;   // no dot in this cell: larger than any real height
+
+// The lowest dot of each cell of grid: packed (floorY - y in metres, dot number), row by row,
+// packDepthIndex(heightGridEmpty, 0) where no dot landed. On false, cells is unchanged.
+inline bool fillHeightGridGPU(const std::vector<Point>& pts, const HeightGrid& grid,
+                              std::vector<Packed>& cells) {
+  if (grid.nx <= 0 || grid.nz <= 0 || !(grid.cellSize > 0.0f) ||
+      static_cast<long long>(grid.nx) * grid.nz > INT_MAX) {
+    fprintf(stderr, "fillHeightGridGPU: grid is %d x %d cells of %g m, need at least 1 x 1, "
+            "at most %d cells, and a cell size above 0\n", grid.nx, grid.nz, grid.cellSize, INT_MAX);
+    return false;
+  }
+  if (pts.empty() || pts.size() > static_cast<size_t>(INT_MAX)) {
+    fprintf(stderr, "fillHeightGridGPU: %zu dots, must be 1 to %d\n", pts.size(), INT_MAX);
+    return false;
+  }
+  const int N = static_cast<int>(pts.size());
+  const size_t numCells = static_cast<size_t>(grid.nx) * grid.nz;
+
+  Point* d_pts;
+  Packed* d_cells;
+  CHECK(cudaMalloc(&d_pts, N * sizeof(Point)));
+  CHECK(cudaMalloc(&d_cells, numCells * sizeof(Packed)));
+  CHECK(cudaMemcpy(d_pts, pts.data(), N * sizeof(Point), cudaMemcpyHostToDevice));
+  const std::vector<Packed> empty(numCells, packDepthIndex(heightGridEmpty, 0));
+  CHECK(cudaMemcpy(d_cells, empty.data(), numCells * sizeof(Packed), cudaMemcpyHostToDevice));
+
+  const int threads = 256;
+  const int blocks = (N + threads - 1) / threads;   // round up to cover every dot
+  fillHeightGridKernel<<<blocks, threads>>>(d_pts, N, grid, d_cells);
+  CHECK(cudaGetLastError());
+  CHECK(cudaDeviceSynchronize());
+
+  cells.resize(numCells);
+  CHECK(cudaMemcpy(cells.data(), d_cells, numCells * sizeof(Packed), cudaMemcpyDeviceToHost));
+  cudaFree(d_pts);
+  cudaFree(d_cells);
   return true;
 }
 

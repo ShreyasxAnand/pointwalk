@@ -66,7 +66,8 @@ is `~/data/pointwalk_out/experiments/gsplat/<segment>/`.
 | `check_held_out.cu` | Step 8 check: frame K's dots as a 360 depth picture from frame F's sensor vs F's ranges | `launch.cuh` (`panoDepthGPU`), `moving_objects.h`, `adapters/*`; `run.py --check F --against K` |
 | `check_points_in_boxes.cu` | Step 9 check: our dots per Waymo box vs Waymo's count, mirrored-box control | `geometry.h` (`insideObjectBox`), `adapters/waymo_frame.h`; `run.py --count-check` |
 | `check_camera_pixels.cu` | Step 10 check: our pixel per dot vs Waymo's `lidar_camera_projection` | `geometry.h` (`cameraToPixel`), `photo.h`, `adapters/waymo_frame.h`; `run.py --pixel-check F` |
-| `viewer.cu` | Pipeline 2: the viewer's drawing program, a line protocol on stdin/stdout (described at its top) | `geometry.h` (`CameraModel`, `setPose`, `Packed`, `Pose`, `applyMove`), `kernels.cuh` (`colorKernel`, `resolveKernel`), `pointcloud.h`, `launch.cuh` (`CHECK`); started by `viewer/server.py` and `viewer/replay.py` |
+| `build_ground.cu` | A cloud → its ground file: lowest dot per 10 cm cell (GPU), then cleaned and smoothed (CPU); optionally also the cloud without its ground dots | `launch.cuh` (`fillHeightGridGPU`), `ground.h`, `groundfile.h`, `pointcloud.h` |
+| `viewer.cu` | Pipeline 2: the viewer's drawing program, a line protocol on stdin/stdout (described at its top); `--ground <file>` also draws build_ground's solid ground, `--walk` keeps the camera at eye height above it | `geometry.h` (`CameraModel`, `setPose`, `Packed`, `Pose`, `applyMove`), `kernels.cuh` (`colorKernel`, `groundMeshKernel`, `resolveKernel`), `ground.h`, `groundfile.h`, `pointcloud.h`, `launch.cuh` (`CHECK`); started by `viewer/server.py` and `viewer/replay.py` |
 
 ### production/generic/ (no Waymo knowledge)
 
@@ -74,10 +75,12 @@ is `~/data/pointwalk_out/experiments/gsplat/<segment>/`.
 | --- | --- | --- |
 | `cpu_and_gpu.h` | The `HD` macro | `geometry.h` |
 | `point.h`, `color.h` | `Point` (x, y, z), `Color` (r, g, b), written straight to disk | almost everything |
-| `geometry.h` | All CPU + GPU math, by step: `Transform`, `applyTransform`, `setPose` (1), glued depth + dot number (2), `Pose`/`applyMove` (3), pano (4), unprojection (7), compose/invert (8), boxes (9), `CameraModel` (lens + `toCamera`) and camera pixel (10) | kernels, launch, adapters, every program, most tests |
-| `kernels.cuh` | Every kernel: `colorKernel`, `resolveKernel` (2), `panoDepthKernel` (4), `rangeToVehicleKernel` (7), `vehicleToWorldKernel` (8), `dropInObjectBoxesKernel` (9), `colorFromPhotoKernel` (10) | `launch.cuh`, `viewer.cu`, GPU tests |
-| `launch.cuh` | Host functions that copy in, launch a kernel and copy back (`rangeToVehicleGPU`, `vehicleToWorldGPU`, ...), and `CHECK` | every production program, GPU tests |
+| `geometry.h` | All CPU + GPU math, by step: `Transform`, `applyTransform`, `setPose` (1), glued depth + dot number (2), `Pose`/`applyMove` (3), pano (4), unprojection (7), compose/invert (8), boxes (9), `CameraModel` (lens + `toCamera`) and camera pixel (10), `HeightGrid`/`cellOf`, ground heights and the ground mesh's triangle math | kernels, launch, adapters, every program, most tests |
+| `kernels.cuh` | Every kernel: `colorKernel`, `resolveKernel` (2), `panoDepthKernel` (4), `rangeToVehicleKernel` (7), `applyTransformsKernel` (8), `dropInObjectBoxesKernel` (9), `colorFromPhotoKernel` (10), `fillHeightGridKernel`, `groundMeshKernel` | `launch.cuh`, `viewer.cu`, GPU tests |
+| `launch.cuh` | Host functions that copy in, launch a kernel and copy back (`rangeToVehicleGPU`, `applyTransformsGPU`, ...), and `CHECK` | every production program, GPU tests |
 | `range_image.h` | `SensorModel` (fixed for a drive), `RangeFrame` (one per frame) | `launch.cuh`, `adapters/waymo_frame.h` |
+| `ground.h` | Host only: a filled height grid → ground heights, colours and quads (`gridOverCloud`, `groundFromCells`, `groundQuads`, `groundRoughness`) | `build_ground.cu`, `viewer.cu`, `tests/test_ground.cpp`, `tests/test_ground_mesh_kernel.cu` |
+| `groundfile.h` | Read and write the `PWGROUND1` ground file | `build_ground.cu`, `viewer.cu`, `tests/test_ground.cpp` |
 | `moving_objects.h` | Step 9, host only: `findMovingObjects`, `keepMovingBoxes`, `movingObjectMinTravel` | `adapters/waymo_frame.h`, `merge_drive.cu`, `check_held_out.cu`, `tests/test_moving_objects.cpp` |
 | `pano_cpu.h` | Step 4, host only: `panoDepthCPU`, the CPU 360 depth picture | `tests/test_pano.cpp` |
 | `photo.h` | Step 10: `Photo`, `ReferencePixel` | `launch.cuh`, `adapters/waymo_frame.h`, `merge_drive.cu`, `check_camera_pixels.cu` |
@@ -131,10 +134,13 @@ GPU tests, `production/tests/run_gpu.sh`:
 
 | File | Tests |
 | --- | --- |
-| `test_color_kernel.cu` | `colorKernel` + `resolveKernel` vs the same passes on the CPU (step 2) |
+| `test_color_kernel.cu` | `colorKernel` + `resolveKernel` vs the same passes on the CPU (step 2), the 1 m viewer near limit |
+| `test_fill_height_grid_kernel.cu` | `fillHeightGridKernel` vs the same fill on the CPU |
+| `test_ground_mesh_kernel.cu` | `groundMeshKernel` (with `colorKernel`) vs the same drawing on the CPU |
+| `test_height_grid.cpp`, `test_ground.cpp` | CPU: `cellOf`; `ground.h`'s stages, smoothing and quads, `groundYAt`, the ground file |
 | `test_range_to_vehicle_kernel.cu` | `rangeToVehicleKernel` |
 | `test_range_to_vehicle_gpu.cu` | `rangeToVehicleGPU` |
-| `test_vehicle_to_world_kernel.cu` | `vehicleToWorldKernel` |
+| `test_apply_transforms_kernel.cu` | `applyTransformsKernel` |
 | `test_drop_in_object_boxes_kernel.cu` | `dropInObjectBoxesKernel` (reads `data/10023947602400723454_1120_000_1140_000`) |
 | `test_color_from_photo_kernel.cu` | `colorFromPhotoKernel` (same data) |
 
@@ -149,6 +155,12 @@ See its `README.md`. `run_export.py` (the old `run.py --merge --seen`,
 the step 11 flags), `export_cameras.cu`, `lens.h`, `seenfile.h`, the Python
 export, scoring and render scripts, `score_segments.py`, `tests/`.
 Outside the repo: `~/venvs/gsplat312`, `~/venvs/gsplat`, `~/tools/gsplat/`.
+
+## experiments/fill/ (tried and set aside)
+
+Depth-aware pull-push hole filling for the viewer: `fill.h`, `fill_kernels.cuh`,
+`viewer_fill.cu`, `tests/`, `run.sh`. See its `README.md`. Runs through
+production's server with `--extra <levels>`.
 
 ## experiments/realplace/ (parked)
 

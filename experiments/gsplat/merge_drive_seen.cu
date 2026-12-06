@@ -20,7 +20,7 @@
 // Motion compensation (default; --no-compensation turns it off): right after
 // rangeToVehicle, each dot goes from the vehicle frame when its box was measured
 // (per-box lidar_pose) to the vehicle frame at the frame instant, with the
-// per-dot transform kernel (vehicleToWorldGPU); the drop and the world step then
+// per-dot transform kernel (applyTransformsGPU); the drop and the world step then
 // run on the compensated dots. The colouring and the seen test (step 10) use the
 // raw dots (vehicle frame at capture time) with the mount alone, before
 // compensation: the user's choice (2026-11-29), because one pose per photo did
@@ -44,7 +44,7 @@
 #include "generic/pointcloud.h"         // writePointCloud
 #include "generic/geometry.h"           // rangeMinReturn, Transform, applyTransform, cameraToPixel
 #include "generic/range_image.h"        // SensorModel, RangeFrame
-#include "generic/launch.cuh"           // rangeToVehicleGPU, vehicleToWorldGPU, dropInObjectBoxesGPU,
+#include "generic/launch.cuh"           // rangeToVehicleGPU, applyTransformsGPU, dropInObjectBoxesGPU,
                                         // colorFromPhotosGPU, CHECK
 #include "generic/photo.h"              // Photo
 #include "generic/moving_objects.h"     // movingObjectMinTravel
@@ -172,7 +172,7 @@ int main(int argc, char** argv) {
     if (seenPath) rawPoints = vehiclePoints;
     if (compensate) {   // capture time -> frame instant, per dot (the per-dot transform kernel)
       if (!loadWaymoCompensation(folder.c_str(), frame, laser, poses[frame], sensor.H, sensor.W, captureToFrame)) return 1;
-      if (!vehicleToWorldGPU(vehiclePoints, rangeFrame.ranges, captureToFrame, compensatedPoints)) return 1;
+      if (!applyTransformsGPU(vehiclePoints, rangeFrame.ranges, captureToFrame, compensatedPoints)) return 1;
       vehiclePoints.swap(compensatedPoints);
     }
     if (staticScene) {
@@ -186,7 +186,7 @@ int main(int argc, char** argv) {
     Transform vehicleToWorld;
     waymoVehicleToWorld(poses[frame], origin, vehicleToWorld);
     vehicleToWorldOfBox.assign(vehiclePoints.size(), vehicleToWorld);   // one pose per frame
-    if (!vehicleToWorldGPU(vehiclePoints, rangeFrame.ranges, vehicleToWorldOfBox, worldPoints)) return 1;
+    if (!applyTransformsGPU(vehiclePoints, rangeFrame.ranges, vehicleToWorldOfBox, worldPoints)) return 1;
 
     for (size_t box = 0; box < worldPoints.size(); box++) {
       if (!(rangeFrame.ranges[box] > rangeMinReturn)) continue;

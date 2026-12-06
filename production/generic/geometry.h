@@ -1,9 +1,11 @@
 #ifndef POINTWALK_GENERIC_GEOMETRY_H
 #define POINTWALK_GENERIC_GEOMETRY_H
 
-#include <cmath>          // sinf, cosf, atan2f, sqrtf
+#include <cmath>          // sinf, cosf, atan2f, sqrtf, floorf
 #include <cstring>        // memcpy
+#include "color.h"        // Color
 #include "cpu_and_gpu.h"  // HD
+#include "point.h"        // Point
 
 // Math shared by CPU and GPU (all HD). Axes: +x right, +y down, +z forward; metres, radians.
 // Tilt: 0 level, + down. Turn: 0 ahead, + right. Grids row by row: (row, col) at row * W + col.
@@ -47,6 +49,9 @@ HD inline void setPose(Transform& worldToCamera, float Cx, float Cy, float Cz, f
     worldToCamera.t[1] = -(worldToCamera.R[1][0]*Cx + worldToCamera.R[1][1]*Cy + worldToCamera.R[1][2]*Cz);
     worldToCamera.t[2] = -(worldToCamera.R[2][0]*Cx + worldToCamera.R[2][1]*Cy + worldToCamera.R[2][2]*Cz);
 }
+
+// The viewer skips dots nearer than this (metres) to its camera, so nearby dots don't cover the view.
+const float viewerNearDepth = 1.0f;
 
 // ===== Depth and dot number in one 64-bit note =====
 
@@ -208,6 +213,128 @@ HD inline bool cameraToPixel(float x, float y, float z, const CameraModel& camer
   u = camera.fx * x / z + camera.cx;
   v = camera.fy * y / z + camera.cy;
   return true;
+}
+
+// ===== Height grid =====
+
+// Square cells laid over world x-z: nx along x from x0, nz along z from z0. Metres.
+struct HeightGrid {
+  float x0, z0;     // the corner with the smallest x and z
+  float cellSize;
+  int nx, nz;
+  float floorY;     // a y under every dot (y is down: larger than every dot's y)
+};
+
+// Index (iz * nx + ix) of the cell under a world dot, or -1 if it is outside the grid.
+// y is ignored. A dot on a border belongs to the higher cell; the far edges are outside.
+HD inline int cellOf(const HeightGrid& grid, const Point& p)
+{
+  float ix = floorf((p.x - grid.x0) / grid.cellSize);
+  float iz = floorf((p.z - grid.z0) / grid.cellSize);
+  if (!(ix >= 0.0f && ix < grid.nx && iz >= 0.0f && iz < grid.nz)) return -1;
+  return static_cast<int>(iz) * grid.nx + static_cast<int>(ix);
+}
+
+// ===== Ground heights =====
+
+// A ground height is metres above grid.floorY, up positive, one per cell, row by row.
+const float heightGridNone = -1.0f;   // this cell has no ground
+
+HD inline bool hasGround(float height) { return height >= 0.0f; }
+
+// The height of cell (ix, iz), heightGridNone outside the grid.
+HD inline float heightAt(const float* heights, const HeightGrid& grid, int ix, int iz)
+{
+  if (ix < 0 || ix >= grid.nx || iz < 0 || iz >= grid.nz) return heightGridNone;
+  return heights[iz * grid.nx + ix];
+}
+
+// The world position of the ground at the centre of cell (ix, iz).
+HD inline void groundPoint(const HeightGrid& grid, int ix, int iz, float height,
+                           float& x, float& y, float& z)
+{
+  x = grid.x0 + (ix + 0.5f) * grid.cellSize;
+  y = grid.floorY - height;
+  z = grid.z0 + (iz + 0.5f) * grid.cellSize;
+}
+
+// The ground's world y at world (x, z), between the four nearest cell centres (the mesh's own
+// surface to within a quad's twist). False if one of the four has no ground.
+HD inline bool groundYAt(const float* heights, const HeightGrid& grid, float x, float z, float& y)
+{
+  const float fx = (x - grid.x0) / grid.cellSize - 0.5f;   // in cells, measured from cell 0's centre
+  const float fz = (z - grid.z0) / grid.cellSize - 0.5f;
+  const float ix = floorf(fx), iz = floorf(fz);
+  if (!(ix >= 0.0f && ix < grid.nx - 1 && iz >= 0.0f && iz < grid.nz - 1)) return false;
+  const int cx = static_cast<int>(ix), cz = static_cast<int>(iz);
+  const float h00 = heightAt(heights, grid, cx, cz), h10 = heightAt(heights, grid, cx + 1, cz);
+  const float h01 = heightAt(heights, grid, cx, cz + 1), h11 = heightAt(heights, grid, cx + 1, cz + 1);
+  if (!(hasGround(h00) && hasGround(h10) && hasGround(h01) && hasGround(h11))) return false;
+  const float ax = fx - ix, az = fz - iz;                  // 0 to 1 across the quad
+  const float height = (h00 * (1.0f - ax) + h10 * ax) * (1.0f - az) + (h01 * (1.0f - ax) + h11 * ax) * az;
+  y = grid.floorY - height;
+  return true;
+}
+
+// ===== Ground mesh on the picture =====
+
+// The quad between the centres of cells (ix, iz), (ix+1, iz), (ix, iz+1), (ix+1, iz+1), in that order:
+// picture position u, v (pixels) and camera depth (metres) of each. False if one has no ground or is nearer than viewerNearDepth.
+HD inline bool groundQuadOnPicture(const float* heights, const HeightGrid& grid, int ix, int iz,
+                                   const CameraModel& cam, float u[4], float v[4], float depth[4])
+{
+  for (int c = 0; c < 4; c++) {
+    const int cx = ix + (c & 1), cz = iz + (c >> 1);
+    const float height = heightAt(heights, grid, cx, cz);
+    if (!hasGround(height)) return false;
+    float x, y, z, xc, yc;
+    groundPoint(grid, cx, cz, height, x, y, z);
+    applyTransform(x, y, z, cam.toCamera, xc, yc, depth[c]);
+    if (depth[c] < viewerNearDepth) return false;
+    if (!cameraToPixel(xc, yc, depth[c], cam, u[c], v[c])) return false;
+  }
+  return true;
+}
+
+// Twice the signed area of the triangle a, b, p on the picture.
+HD inline float edgeSide(float ax, float ay, float bx, float by, float px, float py)
+{
+  return (bx - ax) * (py - ay) - (by - ay) * (px - ax);
+}
+
+const float triangleEdgeSlack = 1e-4f;   // weights down to -slack count as inside, so shared edges leave no gap
+
+// Is picture point (px, py) inside the triangle? If so: its camera depth there (metres) and its
+// weights on the three corners in 3D (they sum to 1). False for a triangle with no area.
+HD inline bool triangleAtPixel(float px, float py, const float u[3], const float v[3],
+                               const float depth[3], float& depthHere, float weight[3])
+{
+  const float area = edgeSide(u[0], v[0], u[1], v[1], u[2], v[2]);
+  if (area == 0.0f) return false;
+  const float w0 = edgeSide(u[1], v[1], u[2], v[2], px, py) / area;
+  const float w1 = edgeSide(u[2], v[2], u[0], v[0], px, py) / area;
+  const float w2 = edgeSide(u[0], v[0], u[1], v[1], px, py) / area;
+  if (!(w0 >= -triangleEdgeSlack && w1 >= -triangleEdgeSlack && w2 >= -triangleEdgeSlack)) return false;
+  depthHere = 1.0f / (w0 / depth[0] + w1 / depth[1] + w2 / depth[2]);   // 1/depth is what is linear on a picture
+  weight[0] = w0 / depth[0] * depthHere;
+  weight[1] = w1 / depth[1] * depthHere;
+  weight[2] = w2 / depth[2] * depthHere;
+  return true;
+}
+
+// A quad's two triangles are corners (0, 1, 2) and (1, 3, 2): corner k of triangle t.
+HD inline int groundTriangleCorner(int t, int k)
+{
+  if (t == 0) return k;
+  return k == 0 ? 1 : (k == 1 ? 3 : 2);
+}
+
+// Which of the quad's corners (0 to 3) is nearest to a point of triangle t with these weights.
+HD inline int groundNearestCorner(int t, const float weight[3])
+{
+  const float alongX = t == 0 ? weight[1] : weight[0] + weight[1];   // 0 at corners 0 and 2, 1 at corners 1 and 3
+  const float alongZ = t == 0 ? weight[2] : weight[1] + weight[2];   // 0 at corners 0 and 1, 1 at corners 2 and 3
+  return (alongX >= 0.5f ? 1 : 0) + (alongZ >= 0.5f ? 2 : 0);
 }
 
 #endif

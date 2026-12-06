@@ -20,6 +20,7 @@ __global__ void colorKernel(const Point* pts, int N, CameraModel cam, Packed* no
   applyTransform(p.x, p.y, p.z, cam.toCamera, xc, yc, zc);
   float u, v;
   if (!cameraToPixel(xc, yc, zc, cam, u, v)) return;         // behind, or nearer than cameraMinDepth
+  if (zc < viewerNearDepth) return;                          // too close to the viewer's camera
 
   int px = (int)floorf(u);
   int py = (int)floorf(v);
@@ -99,25 +100,25 @@ __global__ void rangeToVehicleKernel(const float* ranges, int H, int W,
   points[box] = Point{xv, yv, zv};
 }
 
-// ===== Vehicle frame -> world frame =====
+// ===== One transform per dot =====
 
-// One vehicle -> world transform per box. Each t must already be small (origin near the drive):
+// One Transform per box, between any two frames. Each t must already be small (origin near the drive):
 // at ~15,000 m a float only steps in ~1 mm. Empty boxes become (0, 0, 0).
-__global__ void vehicleToWorldKernel(const Point* vehiclePoints, const float* ranges,
-                                     const Transform* vehicleToWorld, int numBoxes,
-                                     Point* worldPoints) {
+__global__ void applyTransformsKernel(const Point* inPoints, const float* ranges,
+                                      const Transform* transforms, int numBoxes,
+                                      Point* outPoints) {
   const int box = blockIdx.x * blockDim.x + threadIdx.x;
   if (box >= numBoxes) return;
   const float range = ranges[box];
   if (range <= rangeMinReturn) {
-    worldPoints[box] = Point{0.0f, 0.0f, 0.0f};
+    outPoints[box] = Point{0.0f, 0.0f, 0.0f};
     return;
   }
-  const Point vehiclePoint = vehiclePoints[box];
-  const Transform& transform = vehicleToWorld[box];
-  float xw, yw, zw;
-  applyTransform(vehiclePoint.x, vehiclePoint.y, vehiclePoint.z, transform, xw, yw, zw);
-  worldPoints[box] = Point{xw, yw, zw};
+  const Point inPoint = inPoints[box];
+  const Transform& transform = transforms[box];
+  float xo, yo, zo;
+  applyTransform(inPoint.x, inPoint.y, inPoint.z, transform, xo, yo, zo);
+  outPoints[box] = Point{xo, yo, zo};
 }
 
 // ===== Moving objects =====
@@ -158,6 +159,66 @@ __global__ void colorFromPhotoKernel(const Point* vehiclePoints, const float* ra
   const int col = static_cast<int>(u);
   const int row = static_cast<int>(v);
   colors[box] = pixels[row * camera.width + col];
+}
+
+// ===== Height grid =====
+
+// One thread per dot: each cell keeps the smallest packed (floorY - y, dot), so its lowest dot wins.
+// Skips dots outside the grid or not above floorY. Fill cells (nx * nz) with packDepthIndex(1e30f, 0) first.
+__global__ void fillHeightGridKernel(const Point* pts, int N, HeightGrid grid, Packed* cells) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= N) return;
+
+  Point p = pts[i];
+  int cell = cellOf(grid, p);
+  if (cell < 0) return;                      // outside the grid
+
+  float above = grid.floorY - p.y;           // metres above the floor, up positive
+  if (!(above > 0.0f)) return;               // on the floor or under it: cannot be packed
+
+  Packed glued = packDepthIndex(above, i);
+  if (glued >= cells[cell]) return;          // early out: not lower than the stored dot
+  atomicMin(&cells[cell], glued);
+}
+
+// ===== Ground mesh =====
+
+// One thread per quad (quads[q]: the cell index of its low corner): draws its two triangles into notes as
+// packed (depth, firstCellIndex + nearest corner's cell), nearest wins. Run between colorKernel and resolveKernel.
+__global__ void groundMeshKernel(const int* quads, int numQuads, const float* heights, HeightGrid grid,
+                                 CameraModel cam, unsigned int firstCellIndex, Packed* notes) {
+  int q = blockIdx.x * blockDim.x + threadIdx.x;
+  if (q >= numQuads) return;
+
+  const int ix = quads[q] % grid.nx, iz = quads[q] / grid.nx;
+  float u[4], v[4], depth[4];
+  if (!groundQuadOnPicture(heights, grid, ix, iz, cam, u, v, depth)) return;
+
+  for (int t = 0; t < 2; t++) {
+    float tu[3], tv[3], td[3];
+    for (int k = 0; k < 3; k++) {
+      const int c = groundTriangleCorner(t, k);
+      tu[k] = u[c]; tv[k] = v[c]; td[k] = depth[c];
+    }
+    // The pixels whose centres can be inside: the triangle's box, cut to the picture.
+    const int pxLo = (int)fmaxf(floorf(fminf(tu[0], fminf(tu[1], tu[2])) - 0.5f), 0.0f);
+    const int pyLo = (int)fmaxf(floorf(fminf(tv[0], fminf(tv[1], tv[2])) - 0.5f), 0.0f);
+    const int pxHi = (int)fminf(floorf(fmaxf(tu[0], fmaxf(tu[1], tu[2])) + 0.5f), (float)(cam.width - 1));
+    const int pyHi = (int)fminf(floorf(fmaxf(tv[0], fmaxf(tv[1], tv[2])) + 0.5f), (float)(cam.height - 1));
+
+    for (int py = pyLo; py <= pyHi; py++) {
+      for (int px = pxLo; px <= pxHi; px++) {
+        float depthHere;
+        float weight[3];
+        if (!triangleAtPixel(px + 0.5f, py + 0.5f, tu, tv, td, depthHere, weight)) continue;
+        const int c = groundNearestCorner(t, weight);
+        const unsigned int cell = (iz + (c >> 1)) * grid.nx + ix + (c & 1);
+        const Packed glued = packDepthIndex(depthHere, firstCellIndex + cell);
+        const int idx = py * cam.width + px;
+        if (glued < notes[idx]) atomicMin(&notes[idx], glued);
+      }
+    }
+  }
 }
 
 #endif

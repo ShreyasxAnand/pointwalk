@@ -26,9 +26,10 @@ MAX_TURN_RAD = 0.5    # radians
 class Renderer:
     """Owns the drawing program and talks to it, one picture at a time."""
 
-    def __init__(self, program, scene):
+    def __init__(self, program, scene, extra=None):
         self.lock = threading.Lock()   # two page requests must never talk to it at once
-        self.proc = subprocess.Popen([program, scene], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        extra = [] if extra is None else [str(e) for e in extra]
+        self.proc = subprocess.Popen([program, scene] + extra, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         hello = self.proc.stdout.readline().decode("ascii", "replace").split()
         if len(hello) != 4 or hello[0] != "POINTWALK":
             raise RuntimeError(f"the drawing program did not start properly (it said: {hello!r})")
@@ -155,9 +156,19 @@ def main():
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--quality", type=int, default=80, help="JPEG quality, 1 to 95")
+    parser.add_argument("--extra", help="one extra argument passed to the drawing program, after the scene")
+    parser.add_argument("--ground", help="a ground file from build_ground: draw the solid ground too")
+    parser.add_argument("--walk", action="store_true", help="with --ground: the camera stays at eye height above the ground")
     args = parser.parse_args()
+    if args.walk and not args.ground:
+        parser.error("--walk needs --ground")
 
-    renderer = Renderer(args.renderer, args.scene)
+    extra = [] if args.extra is None else [args.extra]
+    if args.ground:
+        extra += ["--ground", args.ground]
+    if args.walk:
+        extra.append("--walk")
+    renderer = Renderer(args.renderer, args.scene, extra)
     server = ThreadingHTTPServer((args.host, args.port), make_handler(renderer, args.quality))
     server.daemon_threads = True
     print(f"viewer server: {renderer.dots} dots, {renderer.width}x{renderer.height}, "

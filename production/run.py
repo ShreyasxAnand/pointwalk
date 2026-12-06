@@ -56,20 +56,22 @@ def main():
     parser.add_argument("segment", nargs="?", help="a folder name in production/data/; leave out to list them")
     parser.add_argument("--frame", type=int, default=0)
     parser.add_argument("--laser", type=int, default=1)
-    parser.add_argument("--merge", action="store_true", help="merge every converted frame of the top laser, world frame")
+    parser.add_argument("--merge", action="store_true", help="merge every converted frame (top laser; see --all-lasers), world frame")
     parser.add_argument("--hold", type=int, help="with --merge: leave this frame out")
     parser.add_argument("--check", type=int, metavar="F",
-                        help="step 8 check: frame F's ranges against frame K's dots, both placed by their poses")
+                        help="held-out check: frame F's ranges against frame K's dots, both placed by their poses")
     parser.add_argument("--against", type=int, metavar="K", help="with --check: the other frame")
     parser.add_argument("--static", action="store_true",
                         help="with --merge or --check: drop the dots inside moving objects' boxes")
     parser.add_argument("--color", action="store_true", help="with --merge: colour the dots from the camera photos")
+    parser.add_argument("--all-lasers", action="store_true", help="with --merge: lasers 1-5, not only the top laser")
+    parser.add_argument("--drop-ego", action="store_true", help="with --merge: drop dots inside our own vehicle's box")
     parser.add_argument("--pixel-check", type=int, metavar="F",
-                        help="step 10 check: frame F, our pixel for each dot vs Waymo's")
+                        help="pixel check: frame F, our pixel for each dot vs Waymo's")
     parser.add_argument("--no-compensation", action="store_true",
                         help="turn motion compensation off (per-dot lidar_pose, photo poses); on by default")
     parser.add_argument("--count-check", action="store_true",
-                        help="step 9 check: our dots in each Waymo box vs Waymo's count")
+                        help="box count check: our dots in each Waymo box vs Waymo's count")
     args = parser.parse_args()
     if args.hold is not None and not args.merge:
         sys.exit("--hold goes with --merge")
@@ -77,6 +79,10 @@ def main():
         sys.exit("--static goes with --merge or --check")
     if args.color and not args.merge:
         sys.exit("--color goes with --merge")
+    if args.all_lasers and not args.merge:
+        sys.exit("--all-lasers goes with --merge")
+    if args.drop_ego and not args.merge:
+        sys.exit("--drop-ego goes with --merge")
 
     if args.segment is None:
         list_segments()
@@ -109,10 +115,12 @@ def main():
     if args.merge:
         program = build("merge_drive")
         name = (f"{args.segment}_world" + ("_static" if args.static else "") + ("_color" if args.color else "") +
+                ("_all" if args.all_lasers else "") + ("_noego" if args.drop_ego else "") +
                 ("" if args.hold is None else f"_hold{args.hold:04d}") + ".bin")
         out = os.path.join(OUTPUT, args.segment, name)
         cmd = ([program, folder, out] + ([] if args.hold is None else [str(args.hold)]) + static +
-               (["--color"] if args.color else []) + nocomp)
+               (["--color"] if args.color else []) + (["--all-lasers"] if args.all_lasers else []) +
+               (["--drop-ego"] if args.drop_ego else []) + nocomp)
         print("$ " + " ".join(cmd), flush=True)
         return subprocess.run(cmd).returncode
 

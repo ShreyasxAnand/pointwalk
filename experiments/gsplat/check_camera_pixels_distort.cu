@@ -32,7 +32,7 @@
 #include "generic/geometry.h"           // CameraModel, cameraToPixel, applyTransform, rangeMinReturn
 #include "generic/photo.h"              // ReferencePixel
 #include "generic/range_image.h"        // SensorModel, RangeFrame
-#include "generic/launch.cuh"           // rangeToVehicleGPU, vehicleToWorldGPU, CHECK
+#include "generic/launch.cuh"           // rangeToVehicleGPU, applyTransformsGPU, CHECK
 #include "lens.h"                       // LensDistortion, distortPixel, loadWaymoLensDistortions (this folder)
 #include "adapters/waymo_frame.h"       // loadWaymoSensor, loadWaymoFrame, loadWaymoCameras,
                                         // loadWaymoReferencePixels, loadWaymoLensDistortions
