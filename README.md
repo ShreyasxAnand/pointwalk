@@ -58,6 +58,25 @@ What to look for:
 - Dots that no camera saw have no photo colour and are drawn grey.
 - The 3D view is 640 pixels wide; the photo is 1920.
 
+## Any viewpoint: flying over the intersection
+
+<img width="432" height="324" alt="The camera circles above the city intersection while the traffic plays" src="https://github.com/user-attachments/assets/ca6d2534-5bf1-4125-bd10-52a0ef6de880" />
+
+The camera circles 9 m above the city intersection while ten seconds of
+traffic play. No sensor on the car ever saw the scene from here: the picture
+is drawn from the 3D cloud alone.
+
+What to look for:
+
+- Lane arrows, crossings and building fronts stay in place as the camera
+  moves, so the dots from about 200 separate lidar sweeps sit in one
+  consistent world.
+- The cars move on their own paths while the street stays still: each object
+  is a separate layer from the background and the ground.
+- The white holes are places no lidar dot landed, such as roofs and anything
+  behind a wall. Cars seen only from behind are grey, because no camera
+  photographed them.
+
 ## Changing the recording: a pedestrian steps into the road
 
 The scene is not only replayed. Each object has its own path, a path can be
