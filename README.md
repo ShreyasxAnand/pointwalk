@@ -34,8 +34,7 @@ interest in autonomous vehicles!
   </tr>
 </table>
 
-The left panel doesn't use the photo when it's drawn, the cloud is built
-once from the whole drive.
+The point cloud view is drawn from the same position and lens as the real Waymo camera and shown side by side. The two match frame for frame, which helps confirm that the geometry, colours and object paths are right.
 
 ## It's real 3D, you can walk/fly anywhere!
 
