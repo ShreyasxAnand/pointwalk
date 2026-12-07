@@ -2,22 +2,23 @@
 
 <p align="center">
   <b>Waymo lidar → walkable 3D scene → driving sim</b><br>
-  Zero C/C++ libraries. The whole rendering and sim engine is<br>
+  Zero C/C++ libraries! I wrote the rendering and sim engine with<br>
   standard C++ and CUDA kernels written from scratch.
 </p>
 
 <p align="center">
-  <img width="768" height="192" alt="Recorded drive, edited drive and map: a pedestrian steps into the road and the Waymo car stops" src="https://github.com/user-attachments/assets/4f52cf15-a17b-4a5a-a0da-4ea74fd8200e" />
+  <img width="768" height="192" alt="Recorded drive, edited drive and map: a pedestrian runs into the road and the car reacts!" src="https://github.com/user-attachments/assets/4f52cf15-a17b-4a5a-a0da-4ea74fd8200e" />
 </p>
 
 **Edit the recording and the car reacts.** Left is the real recorded drive. Middle is the same drive after I moved one
 pedestrian's path into the road, and the Waymo car brakes and stops for
 them. Right is the map.
 
-I take Waymo lidar + camera recordings and build a coloured 3D scene you
-can walk around in. Then I run a driving sim on top of it: the real traffic
-replays, you drag any object's path somewhere new, and the cars use a simple
-IDM to brake for whatever ends up in front of them.
+I took Waymo lidar + camera recordings and build a coloured static 3D scene you
+can walk around in, meshed the ground, and then created a world state with objects
+in motio. Then I run a driving sim on top of it: the real traffic replays, 
+you drag any object's path somewhere new, and the cars use a simple 
+to IDM to brake for whatever ends up in front of them. 
 
 This started as a project to learn CUDA and kept growing because of my
 interest in autonomous vehicles!
@@ -31,7 +32,7 @@ and lens. Middle is the real photo from that camera at the same moment.
 Right is the map. The left panel doesn't use the photo when it's drawn, the
 cloud is built once from the whole drive.
 
-## It's real 3D, you can fly anywhere
+## It's real 3D, you can walk/fly anywhere!
 
 <img width="432" height="324" alt="The camera circles above the city intersection while the traffic plays" src="https://github.com/user-attachments/assets/ca6d2534-5bf1-4125-bd10-52a0ef6de880" />
 
