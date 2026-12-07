@@ -7,37 +7,44 @@
 </p>
 
 <p align="center">
-  <img width="768" height="192" alt="Recorded drive, edited drive and map: a pedestrian runs into the road and the car reacts!" src="https://github.com/user-attachments/assets/4f52cf15-a17b-4a5a-a0da-4ea74fd8200e" />
+  <img width="100%" alt="Recorded drive, edited drive and map: a pedestrian runs into the road and the car reacts!" src="https://github.com/user-attachments/assets/4f52cf15-a17b-4a5a-a0da-4ea74fd8200e" />
 </p>
 
-**Edit the recording and the car reacts.** Left is the real recorded drive. Middle is the same drive after I moved one
-pedestrian's path into the road, and the Waymo car brakes and stops for
-them. Right is the map.
+<p align="center">
+  <b>Edit the recording and the car reacts.</b><br>
+  Left: the real recorded drive &nbsp;·&nbsp; Middle: I moved one pedestrian into the road, the Waymo car brakes and stops &nbsp;·&nbsp; Right: the map
+</p>
 
-I took Waymo lidar + camera recordings and build a coloured static 3D scene you
+I took Waymo lidar + camera recordings and built a coloured static 3D scene you
 can walk around in, meshed the ground, and then created a world state with objects
-in motio. Then I run a driving sim on top of it: the real traffic replays, 
+in motion. Then I run a driving sim on top of it: the real traffic replays, 
 you drag any object's path somewhere new, and the cars use a simple 
-to IDM to brake for whatever ends up in front of them. 
+IDM to brake for whatever ends up in front of them. 
 
 This started as a project to learn CUDA and kept growing because of my
 interest in autonomous vehicles!
 
 ## The 3D view matches the real camera
 
-<img width="768" height="192" alt="3D view, real photo and map at a city intersection" src="https://github.com/user-attachments/assets/dfa3b10a-52c9-4298-bf75-6f54a94f2f3e" />
+<p align="center">
+  <img width="100%" alt="3D view, real photo and map at a city intersection" src="https://github.com/user-attachments/assets/dfa3b10a-52c9-4298-bf75-6f54a94f2f3e" />
+</p>
 
-Left is my point cloud drawn from the Waymo car's front camera position
-and lens. Middle is the real photo from that camera at the same moment.
-Right is the map. The left panel doesn't use the photo when it's drawn, the
-cloud is built once from the whole drive.
+<p align="center">
+  Left: my point cloud, drawn from the front camera's position and lens &nbsp;·&nbsp; Middle: the real photo at the same moment &nbsp;·&nbsp; Right: the map<br>
+  The left panel doesn't use the photo when it's drawn, the cloud is built once from the whole drive.
+</p>
 
 ## It's real 3D, you can walk/fly anywhere!
 
-<img width="432" height="324" alt="The camera circles above the city intersection while the traffic plays" src="https://github.com/user-attachments/assets/ca6d2534-5bf1-4125-bd10-52a0ef6de880" />
+<p align="center">
+  <img width="640" alt="The camera circles above the city intersection while the traffic plays" src="https://github.com/user-attachments/assets/ca6d2534-5bf1-4125-bd10-52a0ef6de880" />
+</p>
 
-The camera circles 9 m above the intersection while the traffic plays. No
-sensor on the car ever saw the scene from up here.
+<p align="center">
+  The camera circles 9 m above the intersection while the traffic plays.<br>
+  No sensor on the car ever saw the scene from up here.
+</p>
 
 ## What it does
 
@@ -200,7 +207,7 @@ of parked cars. 257 labelled objects, 32 of them moving vehicles.
 
 **Residential street (a second scene)**
 
-<img width="768" height="192" alt="3D view, real photo and map on a residential street" src="https://github.com/user-attachments/assets/e3ecde5e-685c-4335-8905-4d5c4b413c1f" />
+<img width="100%" alt="3D view, real photo and map on a residential street" src="https://github.com/user-attachments/assets/e3ecde5e-685c-4335-8905-4d5c4b413c1f" />
 
 The car follows a cement mixer down a quiet street. 101 labelled objects,
 27 moving vehicles.
