@@ -6,14 +6,14 @@
   standard C++ and CUDA kernels written from scratch.
 </p>
 
-<p align="center">
-  <img width="100%" alt="Recorded drive, edited drive and map: a pedestrian runs into the road and the car reacts!" src="https://github.com/user-attachments/assets/4f52cf15-a17b-4a5a-a0da-4ea74fd8200e" />
-</p>
-
-<p align="center">
-  <b>Edit the recording and the car reacts.</b><br>
-  Left: the real recorded drive &nbsp;·&nbsp; Middle: I moved one pedestrian into the road, the Waymo car brakes and stops &nbsp;·&nbsp; Right: the map
-</p>
+<table>
+  <tr><td colspan="3"><img width="980" alt="Recorded drive, edited drive and map: a pedestrian runs into the road and the car reacts!" src="https://github.com/user-attachments/assets/4f52cf15-a17b-4a5a-a0da-4ea74fd8200e" /></td></tr>
+  <tr>
+    <td width="37.5%" align="center"><b>Recorded drive</b><br>the pedestrian stays on the pavement</td>
+    <td width="37.5%" align="center"><b>Edited drive</b><br>I moved the pedestrian into the road, the Waymo car brakes and stops</td>
+    <td width="25%" align="center"><b>Map</b><br>of the edited drive</td>
+  </tr>
+</table>
 
 I took Waymo lidar + camera recordings and built a coloured static 3D scene you
 can walk around in, meshed the ground, and then created a world state with objects
@@ -26,14 +26,17 @@ interest in autonomous vehicles!
 
 ## The 3D view matches the real camera
 
-<p align="center">
-  <img width="100%" alt="3D view, real photo and map at a city intersection" src="https://github.com/user-attachments/assets/dfa3b10a-52c9-4298-bf75-6f54a94f2f3e" />
-</p>
+<table>
+  <tr><td colspan="3"><img width="980" alt="3D view, real photo and map at a city intersection" src="https://github.com/user-attachments/assets/dfa3b10a-52c9-4298-bf75-6f54a94f2f3e" /></td></tr>
+  <tr>
+    <td width="37.5%" align="center"><b>My point cloud</b><br>drawn from the front camera's position and lens</td>
+    <td width="37.5%" align="center"><b>Real photo</b><br>from that camera at the same moment</td>
+    <td width="25%" align="center"><b>Map</b></td>
+  </tr>
+</table>
 
-<p align="center">
-  Left: my point cloud, drawn from the front camera's position and lens &nbsp;·&nbsp; Middle: the real photo at the same moment &nbsp;·&nbsp; Right: the map<br>
-  The left panel doesn't use the photo when it's drawn, the cloud is built once from the whole drive.
-</p>
+The left panel doesn't use the photo when it's drawn, the cloud is built
+once from the whole drive.
 
 ## It's real 3D, you can walk/fly anywhere!
 
@@ -207,7 +210,14 @@ of parked cars. 257 labelled objects, 32 of them moving vehicles.
 
 **Residential street (a second scene)**
 
-<img width="100%" alt="3D view, real photo and map on a residential street" src="https://github.com/user-attachments/assets/e3ecde5e-685c-4335-8905-4d5c4b413c1f" />
+<table>
+  <tr><td colspan="3"><img width="980" alt="3D view, real photo and map on a residential street" src="https://github.com/user-attachments/assets/e3ecde5e-685c-4335-8905-4d5c4b413c1f" /></td></tr>
+  <tr>
+    <td width="37.5%" align="center"><b>My point cloud</b></td>
+    <td width="37.5%" align="center"><b>Real photo</b></td>
+    <td width="25%" align="center"><b>Map</b></td>
+  </tr>
+</table>
 
 The car follows a cement mixer down a quiet street. 101 labelled objects,
 27 moving vehicles.
