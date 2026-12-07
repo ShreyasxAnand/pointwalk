@@ -10,7 +10,7 @@
   <tr><td colspan="3"><img width="980" alt="Recorded drive, edited drive and map: a pedestrian runs into the road and the car reacts!" src="https://github.com/user-attachments/assets/4f52cf15-a17b-4a5a-a0da-4ea74fd8200e" /></td></tr>
   <tr>
     <td width="37.5%" align="center"><b>Recorded drive</b><br>the pedestrian stays on the pavement</td>
-    <td width="37.5%" align="center"><b>Edited drive</b><br>I moved the pedestrian into the road, the Waymo car brakes and stops</td>
+    <td width="37.5%" align="center"><b>Edited drive</b><br>Make the pedestrian run into the road, the Waymo car brakes and stops!</td>
     <td width="25%" align="center"><b>Map</b><br>of the edited drive</td>
   </tr>
 </table>
@@ -116,9 +116,9 @@ flowchart LR
   K --> J
 ```
 
-## Not tied to Waymo
+## Generalization
 
-The core maths doesn't know anything about Waymo. Projection, the depth
+The core math doesn't know anything about the Waymo dataset. Projection, the depth
 test, merging sweeps, colouring, ground, objects and the sim all work on my
 own types (a point, a transform, a camera model, a range image).
 
@@ -132,7 +132,7 @@ Everything Waymo-specific sits in two small places:
 
 So the same pipeline can run on KITTI, nuScenes or any other lidar + camera
 dataset by writing one more converter and adapter file. I've only run it on
-Waymo so far.
+Waymo so far, but I plan to try a really big scene on KITTI!
 
 ## Libraries
 
@@ -150,7 +150,7 @@ Python is only used for glue:
 `ffmpeg` made the GIFs. The page is plain HTML + JS, no framework.
 
 The one exception is `experiments/gsplat/`, a side experiment that uses
-gsplat and PyTorch as a black box. Nothing in the main project uses it.
+gsplat and PyTorch. Nothing in the main project uses it.
 
 ## More detail on the clips
 
@@ -251,9 +251,9 @@ The car follows a cement mixer down a quiet street. 101 labelled objects,
   (median). I don't model the cameras' rolling shutter yet, so colours
   bleed across edges.
 - The sim is the simplest kind. A driven car stays on its recorded path
-  and only changes speed. No steering, no lane changes, no planning, and
-  pedestrians don't react to anything.
-- The 3D view is 640 px wide, the photos are 1920.
+  and only changes speed depending on the other cars/pedestrians in front of it.
+- My next steps are to create very realistic pedestrian/driving behavior and try
+  training my own AV software made purely using my own sim.
 
 ## Layout
 
