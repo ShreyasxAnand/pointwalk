@@ -1,125 +1,241 @@
-# pointwalk
+<h1 align="center">pointwalk</h1>
 
-A learning project: a point-cloud scene visualizer in CUDA. Waymo lidar and
-camera data become one coloured point cloud of a whole drive, and a GPU
-viewer lets you walk through it from a web page.
+<p align="center">
+  <b>Waymo lidar → walkable 3D scene → driving sim</b><br>
+  Zero C/C++ libraries. The whole rendering and sim engine is<br>
+  standard C++ and CUDA kernels written from scratch.
+</p>
 
-## The 3D view against the real camera
+<p align="center">
+  <img width="768" height="192" alt="Recorded drive, edited drive and map: a pedestrian steps into the road and the Waymo car stops" src="https://github.com/user-attachments/assets/4f52cf15-a17b-4a5a-a0da-4ea74fd8200e" />
+</p>
 
-Each clip is 10 seconds of one Waymo drive, with three panels in step:
+**Edit the recording and the car reacts.** Left is the real recorded drive. Middle is the same drive after I moved one
+pedestrian's path into the road, and the Waymo car brakes and stops for
+them. Right is the map.
 
-- **Left:** the point cloud, drawn by the viewer from the position and lens
-  of the Waymo car's front camera. The wire boxes are Waymo's labelled
-  objects; each one is its own layer, split out of the cloud.
-- **Middle:** the real photo from that camera at the same moment.
-- **Right:** the top-down map: the ground, every object as a box, and the
-  Waymo car in red with its field of view.
+I take Waymo lidar + camera recordings and build a coloured 3D scene you
+can walk around in. Then I run a driving sim on top of it: the real traffic
+replays, you drag any object's path somewhere new, and the cars use a simple
+IDM to brake for whatever ends up in front of them.
 
-Nothing in the left panel comes from the middle one at display time. The
-cloud is built once from the whole drive's lidar, coloured from the photos,
-and then drawn from any viewpoint. Here the viewpoint is the camera's own,
-so the two panels can be compared directly.
+This started as a project to learn CUDA and kept growing because of my
+interest in autonomous vehicles!
 
-### A city intersection
+## The 3D view matches the real camera
 
 <img width="768" height="192" alt="3D view, real photo and map at a city intersection" src="https://github.com/user-attachments/assets/dfa3b10a-52c9-4298-bf75-6f54a94f2f3e" />
 
-The Waymo car turns right through a busy intersection and drives down a
-street of parked cars. The scene has 257 labelled objects, 32 of them moving
-vehicles.
+Left is my point cloud drawn from the Waymo car's front camera position
+and lens. Middle is the real photo from that camera at the same moment.
+Right is the map. The left panel doesn't use the photo when it's drawn, the
+cloud is built once from the whole drive.
 
-What to look for:
-
-- The lane lines and road markings are in the same place in both views.
-- The parked cars on the left line up one for one.
-- The orange boxes on the right pavement are pedestrians. They are in the
-  photo too, but have few lidar dots, so the box is easier to see than the
-  person.
-
-### A residential street
-
-<img width="768" height="192" alt="3D view, real photo and map on a residential street" src="https://github.com/user-attachments/assets/e3ecde5e-685c-4335-8905-4d5c4b413c1f" />
-
-The Waymo car follows a cement mixer along a quiet street. The scene has 101
-labelled objects, 27 of them moving vehicles.
-
-What to look for:
-
-- The mixer stays the same size and in the same place in both views for the
-  whole clip, so its distance and direction are right.
-- The kerb, the lawn and the parked cars on the left match the photo.
-- Two parked cars on the right have red boxes: their labelled boxes overlap,
-  which the collision test reports.
-
-### Where the views differ
-
-- Buildings above a few metres and the tops of trees are thin or missing:
-  few lidar dots land there.
-- Dots that no camera saw have no photo colour and are drawn grey.
-- The 3D view is 640 pixels wide; the photo is 1920.
-
-## Any viewpoint: flying over the intersection
+## It's real 3D, you can fly anywhere
 
 <img width="432" height="324" alt="The camera circles above the city intersection while the traffic plays" src="https://github.com/user-attachments/assets/ca6d2534-5bf1-4125-bd10-52a0ef6de880" />
 
-The camera circles 9 m above the city intersection while ten seconds of
-traffic play. No sensor on the car ever saw the scene from here: the picture
-is drawn from the 3D cloud alone.
+The camera circles 9 m above the intersection while the traffic plays. No
+sensor on the car ever saw the scene from up here.
 
-What to look for:
+## What it does
 
-- Lane arrows, crossings and building fronts stay in place as the camera
-  moves, so the dots from about 200 separate lidar sweeps sit in one
-  consistent world.
-- The cars move on their own paths while the street stays still: each object
-  is a separate layer from the background and the ground.
-- The white holes are places no lidar dot landed, such as roofs and anything
-  behind a wall. Cars seen only from behind are grey, because no camera
-  photographed them.
+- **Lidar -> 3D.** Each lidar sweep becomes dots in 3D. I correct for the
+  car moving during the sweep and put every sweep in one world frame. ~200
+  sweeps give one cloud of about 30 million dots.
+- **Colour.** Each dot gets projected into the 5 camera photos and takes
+  the colour of the pixel it lands on.
+- **GPU viewer.** Two kernels per picture. The first packs (depth, dot
+  index) into one 64-bit number and keeps the nearest dot per pixel with
+  `atomicMin`. The second turns the winners into colours. A small web page
+  shows the pictures and sends key presses back.
+- **Layers.** The cloud is split into ground (a mesh from a height grid),
+  objects (one per Waymo label box, each with its own dots and path), and
+  background (everything else).
+- **Sim.** Objects replay their recorded paths on a clock. You drag a path
+  on the map to change it. Cars use a simple IDM (a car-following model):
+  each one finds what's in front of it on its path and brakes for it.
 
-## Changing the recording: a pedestrian steps into the road
+## Numbers
 
-The scene is not only replayed. Each object has its own path, a path can be
-edited, and the Waymo car can be driven by a car-following model instead of
-its recording.
+Everything timed on one Tesla T4.
 
-<img width="768" height="192" alt="Recorded drive, edited drive and map: a pedestrian steps into the road and the Waymo car stops" src="https://github.com/user-attachments/assets/4f52cf15-a17b-4a5a-a0da-4ea74fd8200e" />
+| What | Result |
+| --- | --- |
+| Draw 34.7 million dots, one 640x480 picture | 1.4 - 1.7 ms kernel time |
+| Same scene, ground dots swapped for a mesh (865,929 quads) | 1.1 - 3.5 ms |
+| Merge 199 lidar sweeps into one cloud (28M dots) | 2.6 s |
+| Same but colouring every dot from 995 photos | 7.8 s |
+| Same surface seen in two sweeps 0.1 s apart, after I place both in the world | 2.7 cm apart (median) |
+| Same, sweeps taken 3.7 m apart | 4.9 cm apart (median) |
+| Where I project a lidar dot in a 1920 px photo vs where Waymo does, car standing still | 1.6 px apart (median) |
+| Dots I put in an object vs Waymo's count for that object | 0.94 of Waymo's (median, 1.0 = same) |
 
-Ten seconds of the city intersection scene, three panels in step:
+I check every GPU kernel against a slow CPU version of the same maths:
 
-- **Left:** the recorded drive. The pedestrian in the red box stands on the
-  right pavement and the Waymo car drives past at about 6.5 m/s.
-- **Middle:** the edited run from the same camera. The pedestrian's path was
-  moved so they run 4.6 m into the lane and stay there. The Waymo car brakes
-  and stops behind them.
-- **Right:** the map of the edited run.
+| Check | Result |
+| --- | --- |
+| Depth picture, GPU vs CPU | 0 of 307,200 pixels differ |
+| Dot colours, GPU vs CPU | 0 of 169,600 differ |
+| Lidar range -> 3D -> back | 149,796 of 149,796 dots land in their own row and column |
+| Lidar range -> 3D, GPU vs CPU | biggest difference 0.015 mm |
+| Tesla T4 vs NVIDIA L40S | output files identical bit for bit |
+| CPU tests | 536 checks pass |
 
-Only two things differ between the panels: the pedestrian's path, and the
-Waymo car's reaction to it. Every other object replays its recording.
+To get 0 differences I had to turn off fused multiply-add on both sides
+(`-fmad=false` for nvcc, `-ffp-contract=off` for g++). Otherwise the GPU
+and CPU round differently and a few pixels flip.
 
-The Waymo car's speed in metres per second, every half second from the
-moment the pedestrian starts to move:
+## Pipeline
+
+```mermaid
+flowchart LR
+  A[Waymo Parquet] --> B[Range images,<br>poses, photos]
+  B --> C[Dots in the<br>vehicle frame]
+  C --> D[Motion<br>compensation]
+  D --> E[One world cloud<br>from ~200 sweeps]
+  E --> F[Colour from<br>5 cameras]
+  F --> G[Ground mesh]
+  F --> H[Objects:<br>dots + path each]
+  F --> I[Background]
+  G --> J[GPU viewer<br>+ web page]
+  H --> J
+  I --> J
+  H --> K[Sim: edit paths,<br>reactive cars]
+  K --> J
+```
+
+## Not tied to Waymo
+
+The core maths doesn't know anything about Waymo. Projection, the depth
+test, merging sweeps, colouring, ground, objects and the sim all work on my
+own types (a point, a transform, a camera model, a range image).
+
+Everything Waymo-specific sits in two small places:
+
+- `production/waymo/`: a converter from Waymo's Parquet to my own binary
+  files
+- `production/adapters/`: one adapter header that translates Waymo's axes,
+  poses and calibration into mine, plus the loaders. It's the only code
+  that knows which way Waymo's x, y, z point.
+
+So the same pipeline can run on KITTI, nuScenes or any other lidar + camera
+dataset by writing one more converter and adapter file. I've only run it on
+Waymo so far.
+
+## Libraries
+
+The C++/CUDA side only includes the C++ standard library and the CUDA
+runtime. All the geometry, projection, depth test, ground mesh, collision
+test and sim maths is in this repo.
+
+Python is only used for glue:
+
+- `pandas` / `pyarrow` to read Waymo's Parquet files and write my own
+  binary format
+- `Pillow` to make JPEGs for the web page
+- Python's built-in `http.server` for the viewer server
+
+`ffmpeg` made the GIFs. The page is plain HTML + JS, no framework.
+
+The one exception is `experiments/gsplat/`, a side experiment that uses
+gsplat and PyTorch as a black box. Nothing in the main project uses it.
+
+## More detail on the clips
+
+<details>
+<summary><b>The clip at the top: how the edit and the reaction work</b></summary>
+
+This is the clip at the top. 10 seconds of the city intersection scene.
+
+- **Left:** the recording. The pedestrian in the red box is standing on the
+  pavement and the Waymo car drives past at about 6.5 m/s.
+- **Middle:** the edited run, same camera. I moved the pedestrian's path so
+  they run 4.6 m into the lane and stay there. The car brakes and stops.
+- **Right:** map of the edited run.
+
+Only two things are different between left and middle: the pedestrian's
+path, and how the Waymo car reacts. Everything else is just the recording.
+
+Waymo car speed in m/s, every 0.5 s from when the pedestrian starts moving:
 
 | | | | | | | | | | | | | | | | | |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Recorded | 6.0 | 6.3 | 6.5 | 6.7 | 6.7 | 6.6 | 6.4 | 6.4 | 6.5 | 6.7 | 6.8 | 6.9 | 7.0 | 7.1 | 7.3 | 7.4 |
 | Edited | 6.0 | 6.3 | 6.4 | 6.0 | 5.4 | 4.7 | 3.9 | 3.2 | 2.5 | 1.9 | 1.4 | 1.0 | 0.7 | 0.5 | 0.3 | 0.2 |
 
-The car stops with its centre 5.3 m from the pedestrian's and never gets
-closer. No boxes touch.
+It stops 5.3 m from the pedestrian (centre to centre) and the boxes never
+touch.
 
-How it works:
+How the reaction works:
 
-- The car follows its own recorded path, as a distance along it.
-- At each step it sweeps its own box forward along that path and finds the
-  first object the box would touch. That object is its leader.
-- The Intelligent Driver Model turns the gap to the leader, the car's speed
-  and the leader's speed into an acceleration. With no leader the car
-  drives at its recorded speed.
+- The car stays on its own recorded path. Its position is just a distance
+  along that path.
+- Each step it slides its own box forward along the path and finds the
+  first thing the box would hit. That's its leader.
+- IDM (Intelligent Driver Model) takes the gap, the car's speed and the
+  leader's speed and gives an acceleration. No leader = drive at the
+  recorded speed.
 
-The pedestrian's dots are thin because a walking person changes shape, so
-only the lidar dots of one moment are drawn at a time. Cars are drawn from
-every moment at once and look solid.
+The pedestrian looks thin because people change shape when they walk, so I
+only draw the dots from one moment at a time. Cars are rigid so all their
+dots from every sweep are stacked, which is why they look solid.
+
+</details>
+
+<details>
+<summary><b>Camera comparison: what to look for, and a second scene</b></summary>
+
+**City intersection**
+
+The car turns right through a busy intersection, then drives down a street
+of parked cars. 257 labelled objects, 32 of them moving vehicles.
+
+- Lane lines and road markings are in the same place in both.
+- The parked cars on the left match one for one.
+- Orange boxes on the right pavement are pedestrians. They're in the photo
+  too but have very few lidar dots, so the box is easier to see than the
+  person.
+
+**Residential street (a second scene)**
+
+<img width="768" height="192" alt="3D view, real photo and map on a residential street" src="https://github.com/user-attachments/assets/e3ecde5e-685c-4335-8905-4d5c4b413c1f" />
+
+The car follows a cement mixer down a quiet street. 101 labelled objects,
+27 moving vehicles.
+
+- The mixer stays the same size and position in both views the whole clip,
+  so distance and direction are right.
+- Kerb, lawn and parked cars on the left match the photo.
+- Two parked cars on the right have red boxes: Waymo's boxes for them
+  overlap, and my collision test flags that.
+
+</details>
+
+<details>
+<summary><b>Flying over: what to look for</b></summary>
+
+- Lane arrows, crossings and building fronts stay put while the camera
+  moves, so the ~200 sweeps really do line up in one world.
+- Cars move on their own paths while the street stays still, because each
+  object is its own layer.
+- White holes = no lidar dot landed there (roofs, behind walls). Grey cars
+  = only seen from behind, where there's no camera.
+
+</details>
+
+## What's not good yet
+
+- Tall buildings and tree tops are thin or missing, not many lidar dots
+  land up there.
+- Dots no camera saw are grey. There's no rear camera.
+- When the car is moving, my camera projection is 10 - 14 px off Waymo's
+  (median). I don't model the cameras' rolling shutter yet, so colours
+  bleed across edges.
+- The sim is the simplest kind. A driven car stays on its recorded path
+  and only changes speed. No steering, no lane changes, no planning, and
+  pedestrians don't react to anything.
+- The 3D view is 640 px wide, the photos are 1920.
 
 ## Layout
 
@@ -133,17 +249,70 @@ every moment at once and look solid.
 
 ## Quick start
 
+Needs an NVIDIA GPU, `nvcc`, and Python with `requirements.txt` installed.
+`SEG` is a Waymo Open Dataset segment name, e.g.
+`11718898130355901268_2300_000_2320_000` (the city intersection).
+
+**1. Get the data.** Download the segment's Parquet files from the Waymo
+Open Dataset (needs their licence), then convert to my binary format:
+
 ```sh
-source ~/venvs/pointwalk/bin/activate
-python production/run.py <segment> --merge --static --color
-production/nvcc.sh production/replay/viewer.cu -o production/build/viewer
-python production/replay/server.py --renderer production/build/viewer \
-    --scene production/output/<segment>/<segment>_world_static_color.bin --port 8000
+mkdir -p production/data production/output production/build
+python production/waymo/convert.py --input <parquet folder> --segment $SEG --out production/data/$SEG
 ```
 
-Open `http://localhost:8000`, click the picture, then W A S D, Q E and the
-arrow keys.
+**2. Build the tools.** Every build goes through one script that holds the
+compiler flags:
 
-## Branches
+```sh
+B=production/build
+for tool in split_objects borrow_colors build_ground drop_strays clean_objects mirror_objects add_ego ego_camera; do
+  production/nvcc.sh production/$tool.cu -o $B/$tool
+done
+production/nvcc.sh production/sim/drive.cu -o $B/drive
+production/nvcc.sh production/replay/viewer.cu -o $B/viewer
+```
 
-`dev` holds work in progress. `main` only moves when a step's check passes.
+**3. Build the scene.** Takes about 2 minutes on a T4.
+
+```sh
+DATA=production/data/$SEG
+OUT=production/output/$SEG
+
+# lidar + photos -> coloured dots, split into objects and background
+$B/split_objects $DATA ${OUT}_objects.bin ${OUT}_background.bin --color --all-lasers --drop-ego
+# dots no camera saw borrow a colour from a neighbour within 5 cm
+$B/borrow_colors --cloud ${OUT}_background.bin ${OUT}_background_borrow.bin
+$B/borrow_colors --objects ${OUT}_objects.bin ${OUT}_objects_borrow.bin
+# ground mesh, and the background without its ground dots
+$B/build_ground ${OUT}_background_borrow.bin ${OUT}_ground.bin ${OUT}_offground.bin
+$B/drop_strays ${OUT}_offground.bin ${OUT}_offground_tidy.bin
+# objects: drop their road dots, mirror each vehicle's denser half, add the Waymo car
+$B/clean_objects ${OUT}_objects_borrow.bin ${OUT}_ground.bin ${OUT}_objects_clean.bin
+$B/mirror_objects ${OUT}_objects_clean.bin ${OUT}_objects_mirror.bin
+$B/add_ego $DATA ${OUT}_objects_mirror.bin ${OUT}_objects_ego.bin
+# the front camera's lens and position, for the ride view
+$B/ego_camera $DATA ${OUT}_ride_camera.txt
+```
+
+**4. Run the viewer.**
+
+```sh
+python production/replay/server.py --renderer $B/viewer \
+    --scene ${OUT}_offground_tidy.bin --ground ${OUT}_ground.bin --walk \
+    --objects ${OUT}_objects_ego.bin --photos $DATA \
+    --ride-camera ${OUT}_ride_camera.txt --sky --sim $B/drive --port 8000
+```
+
+Open `http://localhost:8000` and click the picture.
+
+- W A S D, Q E and the arrow keys: walk and look
+- Space: play / pause. `,` and `.`: one frame back / forward. `0`: start
+- C: ride in the Waymo car
+- On the map: tick "edit paths", drag a point on any path, tick "run sim"
+
+**Tests** (CPU only, no GPU needed):
+
+```sh
+production/tests/run.sh
+```
