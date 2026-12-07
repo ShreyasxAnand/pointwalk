@@ -1,7 +1,7 @@
 <h1 align="center">pointwalk</h1>
 
 <p align="center">
-  <b>Waymo lidar → walkable 3D scene → driving sim</b><br>
+  <b>Any lidar → walkable 3D scene → driving sim</b><br>
   Zero C/C++ libraries! I wrote the rendering and sim engine with<br>
   standard C++ and CUDA kernels written from scratch.
 </p>
