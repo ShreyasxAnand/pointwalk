@@ -80,7 +80,7 @@ Everything timed on one Tesla T4.
 | Where I project a lidar dot in a 1920 px photo vs where Waymo does, car standing still | 1.6 px apart (median) |
 | Dots I put in an object vs Waymo's count for that object | 0.94 of Waymo's (median, 1.0 = same) |
 
-I check every GPU kernel against a slow CPU version of the same maths:
+I check every GPU kernel against a slow CPU version of the same math:
 
 | Check | Result |
 | --- | --- |
@@ -136,7 +136,7 @@ Waymo so far, but I plan to try a really big scene on KITTI!
 
 The C++/CUDA side only includes the C++ standard library and the CUDA
 runtime. All the geometry, projection, depth test, ground mesh, collision
-test and sim maths is in this repo.
+test and sim math is in the code in the repo.
 
 Python is only used for glue:
 
