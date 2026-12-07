@@ -9,8 +9,8 @@
 <table>
   <tr><td colspan="3"><img width="980" alt="Recorded drive, edited drive and map: a pedestrian runs into the road and the car reacts!" src="https://github.com/user-attachments/assets/4f52cf15-a17b-4a5a-a0da-4ea74fd8200e" /></td></tr>
   <tr>
-    <td width="37.5%" align="center"><b>Recorded drive</b><br>the pedestrian stays on the pavement</td>
-    <td width="37.5%" align="center"><b>Edited drive</b><br>Make the pedestrian run into the road, the Waymo car brakes and stops!</td>
+    <td width="37.5%" align="center"><b>Recorded drive</b><br>the pedestrian stays on the pavement, car continues driving</td>
+    <td width="37.5%" align="center"><b>Edited drive</b><br>Make the pedestrian run into the road, sim car brakes and stops!</td>
     <td width="25%" align="center"><b>Map</b><br>of the edited drive</td>
   </tr>
 </table>
