@@ -15,11 +15,10 @@
   </tr>
 </table>
 
-I took Waymo lidar + camera recordings and built a coloured static 3D scene you
-can walk around in, meshed the ground, and then created a world state with objects
-in motion. Then I run a driving sim on top of it: the real traffic replays, 
-you drag any object's path somewhere new, and the cars use a simple 
-IDM to brake for whatever ends up in front of them. 
+I took raw Waymo lidar + camera recordings and built a coloured 3D scene you can walk around in. About 200 lidar sweeps get corrected for the car's own motion and merged into one cloud of 30 million dots, and every dot is coloured by projecting it into the 5 camera photos. Then I split the cloud into layers: a meshed ground, every labelled object with its own dots and path, and the static background. That gives a world state I can replay on a clock, drawn on the GPU in about 2 ms a picture.
+
+On top of that I made a simple driving sim where you can drag any vehicle/pedestrian's path somewhere new, and the cars use a simple IDM to slow down for anything in front of them. My next steps are to create very realistic pedestrian/driving behavior and try training an AV software on purely data from my own sim.
+
 
 This started as a project to learn CUDA and kept growing because of my
 interest in autonomous vehicles!
@@ -252,8 +251,6 @@ The car follows a cement mixer down a quiet street. 101 labelled objects,
   bleed across edges.
 - The sim is the simplest kind. A driven car stays on its recorded path
   and only changes speed depending on the other cars/pedestrians in front of it.
-- My next steps are to create very realistic pedestrian/driving behavior and try
-  training my own AV software made purely using my own sim.
 
 ## Layout
 
