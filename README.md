@@ -58,6 +58,50 @@ What to look for:
 - Dots that no camera saw have no photo colour and are drawn grey.
 - The 3D view is 640 pixels wide; the photo is 1920.
 
+## Changing the recording: a pedestrian steps into the road
+
+The scene is not only replayed. Each object has its own path, a path can be
+edited, and the Waymo car can be driven by a car-following model instead of
+its recording.
+
+<img width="768" height="192" alt="Recorded drive, edited drive and map: a pedestrian steps into the road and the Waymo car stops" src="https://github.com/user-attachments/assets/4f52cf15-a17b-4a5a-a0da-4ea74fd8200e" />
+
+Ten seconds of the city intersection scene, three panels in step:
+
+- **Left:** the recorded drive. The pedestrian in the red box stands on the
+  right pavement and the Waymo car drives past at about 6.5 m/s.
+- **Middle:** the edited run from the same camera. The pedestrian's path was
+  moved so they run 4.6 m into the lane and stay there. The Waymo car brakes
+  and stops behind them.
+- **Right:** the map of the edited run.
+
+Only two things differ between the panels: the pedestrian's path, and the
+Waymo car's reaction to it. Every other object replays its recording.
+
+The Waymo car's speed in metres per second, every half second from the
+moment the pedestrian starts to move:
+
+| | | | | | | | | | | | | | | | | |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Recorded | 6.0 | 6.3 | 6.5 | 6.7 | 6.7 | 6.6 | 6.4 | 6.4 | 6.5 | 6.7 | 6.8 | 6.9 | 7.0 | 7.1 | 7.3 | 7.4 |
+| Edited | 6.0 | 6.3 | 6.4 | 6.0 | 5.4 | 4.7 | 3.9 | 3.2 | 2.5 | 1.9 | 1.4 | 1.0 | 0.7 | 0.5 | 0.3 | 0.2 |
+
+The car stops with its centre 5.3 m from the pedestrian's and never gets
+closer. No boxes touch.
+
+How it works:
+
+- The car follows its own recorded path, as a distance along it.
+- At each step it sweeps its own box forward along that path and finds the
+  first object the box would touch. That object is its leader.
+- The Intelligent Driver Model turns the gap to the leader, the car's speed
+  and the leader's speed into an acceleration. With no leader the car
+  drives at its recorded speed.
+
+The pedestrian's dots are thin because a walking person changes shape, so
+only the lidar dots of one moment are drawn at a time. Cars are drawn from
+every moment at once and look solid.
+
 ## Layout
 
 | Path | What |

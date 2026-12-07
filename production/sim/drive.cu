@@ -1,7 +1,7 @@
 // Drives every moving vehicle of an objects file along its own recorded path, one step per recorded frame,
 // and writes the objects file of that run ("-": none). Usage: drive <objects file> <objects file out | -> [--paths <paths file out>] [--no-drive]
-// [--no-reaction] [--drive-ego] [--min-gap <metres>] [--stop <track> <seconds>].. [--ground <ground file>] [--bend <track> <entry> <dx> <dz> <reach>]..
-// --no-drive: nobody is driven. --bend: first, that track's path is moved (bendPath, aimPath), and with --ground kept on the ground.
+// [--no-reaction] [--drive-ego] [--only-ego] [--min-gap <metres>] [--stop <track> <seconds>].. [--ground <ground file>] [--bend <track> <entry> <dx> <dz> <reach>]..
+// --no-drive: nobody is driven. --only-ego: only the Waymo car is. --bend: first, that track's path is moved (bendPath, aimPath), and with --ground kept on the ground.
 
 #include <algorithm>   // sort, min, max
 #include <cmath>
@@ -86,7 +86,7 @@ static void recordedVelocity(const ObjectTrack& track, int e, float& vx, float& 
 }
 
 int main(int argc, char** argv) {
-  bool react = true, driveEgo = false, drive = true;
+  bool react = true, driveEgo = false, drive = true, onlyEgo = false;
   const char* pathsOut = nullptr;
   const char* groundPath = nullptr;
   std::vector<Bend> bends;
@@ -95,6 +95,7 @@ int main(int argc, char** argv) {
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--no-reaction")) react = false;
     else if (!strcmp(argv[i], "--drive-ego")) driveEgo = true;
+    else if (!strcmp(argv[i], "--only-ego")) driveEgo = onlyEgo = true;
     else if (!strcmp(argv[i], "--no-drive")) drive = false;
     else if (!strcmp(argv[i], "--paths") && i + 1 < argc) pathsOut = argv[++i];
     else if (!strcmp(argv[i], "--ground") && i + 1 < argc) groundPath = argv[++i];
@@ -109,7 +110,7 @@ int main(int argc, char** argv) {
   }
   if (files.size() != 2) {
     fprintf(stderr, "usage: %s <objects file> <objects file out | -> [--paths <paths file out>] [--no-drive] [--no-reaction] "
-            "[--drive-ego] [--min-gap <metres>] [--stop <track> <seconds>].. [--ground <ground file>] "
+            "[--drive-ego] [--only-ego] [--min-gap <metres>] [--stop <track> <seconds>].. [--ground <ground file>] "
             "[--bend <track> <entry> <dx> <dz> <reach>]..\n", argv[0]);
     return 1;
   }
@@ -178,7 +179,7 @@ int main(int argc, char** argv) {
   for (int k = 0; k < numTracks; k++) {
     const ObjectTrack& track = set.tracks[k];
     const int numEntries = static_cast<int>(track.entries.size());
-    const bool movingVehicle = set.shapes[track.shape].type == objectVehicle && numEntries >= 2 &&
+    const bool movingVehicle = !onlyEgo && set.shapes[track.shape].type == objectVehicle && numEntries >= 2 &&
                                !pathIsParked(track.entries.data(), numEntries, objectVehicle);
     const bool drivenEgo = driveEgo && set.shapes[track.shape].type == objectEgo && numEntries >= 2;
     if (!drive || (!movingVehicle && !drivenEgo && !stopTimeOfTrack.count(k))) continue;

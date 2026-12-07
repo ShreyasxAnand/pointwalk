@@ -9,6 +9,7 @@
 // line per path "type parked m x z x z ..." (world x-z of each entry's box centre).
 // boxes 1: the box of every object seen in the picture (boxMinPixels of its own dots or more) is drawn over it as
 // lines; signs and, when riding, the ego are left out; the ego has no dots and is drawn whenever it is present.
+// --mark <track>: with boxes 1 that object's box is red and drawn whenever the object is present.
 // "paths <paths file>" (generic/pathsfile.h) replaces every object's path; gets "PATHS 1", or "PATHS 0" and no change.
 
 #include <cstdio>
@@ -93,6 +94,7 @@ int main(int argc, char** argv) {
   const char* groundPath = nullptr;
   const char* objectsPath = nullptr;
   const char* rideCameraPath = nullptr;
+  int markTrack = -1;
   bool walk = false;
   bool sky = false;
   bool badArgs = argc < 2;
@@ -102,11 +104,12 @@ int main(int argc, char** argv) {
     else if (strcmp(argv[a], "--objects") == 0 && a + 1 < argc) objectsPath = argv[++a];
     else if (strcmp(argv[a], "--sky") == 0) sky = true;
     else if (strcmp(argv[a], "--ride-camera") == 0 && a + 1 < argc) rideCameraPath = argv[++a];
+    else if (strcmp(argv[a], "--mark") == 0 && a + 1 < argc) markTrack = atoi(argv[++a]);
     else badArgs = true;
   }
   if (badArgs || (walk && !groundPath) || (rideCameraPath && !objectsPath)) {
     fprintf(stderr, "usage: %s <point-cloud file> [--ground <ground file> [--walk]] [--objects <objects file> "
-            "[--ride-camera <file>]] [--sky]\n", argv[0]);
+            "[--ride-camera <file>] [--mark <track>]] [--sky]\n", argv[0]);
     return 1;
   }
   const char* scenePath = argv[1];
@@ -428,13 +431,13 @@ int main(int argc, char** argv) {
         if (shownEntries[k] < 0) continue;
         const ObjectShape& shape = objectSet.shapes[objectSet.tracks[k].shape];
         if (shape.type == objectSign || (riding && k == egoTrack)) continue;
-        if (pixelsOfObject[k] < boxMinPixels && shape.type != objectEgo) continue;
+        if (pixelsOfObject[k] < boxMinPixels && shape.type != objectEgo && k != markTrack) continue;
         Color color = {170, 170, 170};
         if (shape.type == objectVehicle) color = fixed[k] >= 0 ? Color{45, 95, 148} : Color{77, 163, 255};
         if (shape.type == objectPedestrian) color = {255, 184, 77};
         if (shape.type == objectCyclist) color = {125, 222, 106};
         if (shape.type == objectEgo) color = {255, 59, 59};
-        if (isTouching[k]) color = {255, 32, 32};
+        if (isTouching[k] || k == markTrack) color = {255, 32, 32};
         drawBox(image, cam, objectSet.tracks[k].entries[shownEntries[k]].boxToWorld, shape.halfSize, color);
       }
     }

@@ -382,6 +382,7 @@ def main():
     parser.add_argument("--sky", action="store_true", help="paint the pixels no dot lands on as sky")
     parser.add_argument("--objects", help="an objects file from split_objects or clean_objects: draw the objects, with a clock")
     parser.add_argument("--ride-camera", help="with --objects: a file from ego_camera: its lens for every picture; riding sits at it")
+    parser.add_argument("--mark", type=int, help="with --objects: the track whose box is red in the 3D view")
     parser.add_argument("--sim", help="with --objects: the sim program (production/build/drive): the map page can move paths and run it")
     parser.add_argument("--photos", help="with --objects: the converted folder whose camera photos the page shows on the clock")
     args = parser.parse_args()
@@ -405,6 +406,8 @@ def main():
         extra.append("--sky")
     if args.ride_camera:
         extra += ["--ride-camera", args.ride_camera]
+    if args.mark is not None:
+        extra += ["--mark", str(args.mark)]
     renderer = Renderer(args.renderer, args.scene, extra)
     world = World(renderer, args.sim, args.objects, args.ground)
     photos = Photos(args.photos, args.quality) if args.photos else None
