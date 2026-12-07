@@ -4,6 +4,60 @@ A learning project: a point-cloud scene visualizer in CUDA. Waymo lidar and
 camera data become one coloured point cloud of a whole drive, and a GPU
 viewer lets you walk through it from a web page.
 
+## The 3D view against the real camera
+
+Each clip is 10 seconds of one Waymo drive, with three panels in step:
+
+- **Left:** the point cloud, drawn by the viewer from the position and lens
+  of the Waymo car's front camera. The wire boxes are Waymo's labelled
+  objects; each one is its own layer, split out of the cloud.
+- **Middle:** the real photo from that camera at the same moment.
+- **Right:** the top-down map: the ground, every object as a box, and the
+  Waymo car in red with its field of view.
+
+Nothing in the left panel comes from the middle one at display time. The
+cloud is built once from the whole drive's lidar, coloured from the photos,
+and then drawn from any viewpoint. Here the viewpoint is the camera's own,
+so the two panels can be compared directly.
+
+### A city intersection
+
+<img width="768" height="192" alt="3D view, real photo and map at a city intersection" src="https://github.com/user-attachments/assets/dfa3b10a-52c9-4298-bf75-6f54a94f2f3e" />
+
+The Waymo car turns right through a busy intersection and drives down a
+street of parked cars. The scene has 257 labelled objects, 32 of them moving
+vehicles.
+
+What to look for:
+
+- The lane lines and road markings are in the same place in both views.
+- The parked cars on the left line up one for one.
+- The orange boxes on the right pavement are pedestrians. They are in the
+  photo too, but have few lidar dots, so the box is easier to see than the
+  person.
+
+### A residential street
+
+<img width="768" height="192" alt="3D view, real photo and map on a residential street" src="https://github.com/user-attachments/assets/e3ecde5e-685c-4335-8905-4d5c4b413c1f" />
+
+The Waymo car follows a cement mixer along a quiet street. The scene has 101
+labelled objects, 27 of them moving vehicles.
+
+What to look for:
+
+- The mixer stays the same size and in the same place in both views for the
+  whole clip, so its distance and direction are right.
+- The kerb, the lawn and the parked cars on the left match the photo.
+- Two parked cars on the right have red boxes: their labelled boxes overlap,
+  which the collision test reports.
+
+### Where the views differ
+
+- Buildings above a few metres and the tops of trees are thin or missing:
+  few lidar dots land there.
+- Dots that no camera saw have no photo colour and are drawn grey.
+- The 3D view is 640 pixels wide; the photo is 1920.
+
 ## Layout
 
 | Path | What |

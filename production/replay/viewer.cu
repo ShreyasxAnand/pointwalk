@@ -1,12 +1,15 @@
 // Usage: viewer <point-cloud file> [--ground <ground file> [--walk]] [--objects <objects file>] [--sky]: --sky paints empty pixels as sky; --ground draws build_ground's solid ground too;
 // --walk keeps the camera eyeHeight above it wherever there is ground; --objects draws each object where its path has it at the clock time (a parked one always, at one pose).
-// Prints "POINTWALK W H N", with --objects "POINTWALK W H N <last path time, s>"; each stdin line "<forward> <right> <up> <turn> <look> [<clock, s> [<ride 0|1>]]"
+// Prints "POINTWALK W H N", with --objects "POINTWALK W H N <last path time, s>"; each stdin line "<forward> <right> <up> <turn> <look> [<clock, s> [<ride 0|1> [<boxes 0|1>]]]"
 // or "reset" gets "FRAME x y z yaw pitch kernelMs frameMs" + W*H*3 RGB bytes (top row first) on stdout; "quit" ends.
 // With --objects a line "CLOCKFRAME f" (the recording frame nearest the clock) and a line "BOXES n" + per present object "type parked x z dirX dirZ halfWidth halfLength touching" comes before the bytes.
 // ride 1: the camera sits in the ego's seat (with --ride-camera: at that camera) at the clock time; turn and
 // look turn the head, the moves are ignored. --ride-camera <file>: its lens for every picture.
 // "map" gets "MAP x0 z0 cellSize nx nz numPaths" + nx*nz*4 RGBA bytes (row iz = world z, alpha 0: no ground) + one
 // line per path "type parked m x z x z ..." (world x-z of each entry's box centre).
+// boxes 1: the box of every object seen in the picture (boxMinPixels of its own dots or more) is drawn over it as
+// lines; signs and, when riding, the ego are left out; the ego has no dots and is drawn whenever it is present.
+// "paths <paths file>" (generic/pathsfile.h) replaces every object's path; gets "PATHS 1", or "PATHS 0" and no change.
 
 #include <cstdio>
 #include <cstdlib>
@@ -22,6 +25,7 @@
 #include "../generic/kernels.cuh"    // colorKernel, objectColorKernel, groundMeshKernel, resolveKernel, skyKernel
 #include "../generic/launch.cuh"     // CHECK
 #include "../generic/objectfile.h"   // readObjects
+#include "../generic/pathsfile.h"    // readPaths
 #include "../generic/pointcloud.h"   // readPointCloud
 #include "../generic/ridecamerafile.h"  // readRideCamera
 #include "../generic/worldstate.h"   // fixedEntries, objectsOnPicture, objectEntriesAt, pathEntryAt, ridePose, touchingPairs
@@ -31,9 +35,59 @@ int W = 640, H = 480;
 float fx = 500.0f, fy = 500.0f, cx = 320.0f, cy = 240.0f;
 
 const float eyeHeight = 1.7f;   // metres above the ground, for --walk
+const int boxMinPixels = 12;    // an object gets its box drawn if this many pixels of the picture show its dots
 
 // The driver's eye in the ego's box frame (metres: left, up, ahead of the box centre); an estimate.
 const float rideSeat[3] = {-0.4f, -0.4f, 0.34f};
+
+// Draws the line a-b (camera frame, metres) over the picture, 2 pixels thick. The part nearer than
+// cameraMinDepth is cut off; nothing hides it.
+static void drawLine(Color* image, const CameraModel& cam, const float a[3], const float b[3], Color color) {
+  float p[3] = {a[0], a[1], a[2]}, q[3] = {b[0], b[1], b[2]};
+  const float nearZ = cameraMinDepth + 0.01f;
+  if (p[2] < nearZ && q[2] < nearZ) return;
+  if (p[2] < nearZ || q[2] < nearZ) {
+    float* behind = p[2] < nearZ ? p : q;
+    const float* ahead = p[2] < nearZ ? q : p;
+    const float f = (nearZ - behind[2]) / (ahead[2] - behind[2]);
+    for (int i = 0; i < 3; i++) behind[i] += f * (ahead[i] - behind[i]);
+  }
+  float u0, v0, u1, v1;
+  if (!cameraToPixel(p[0], p[1], p[2], cam, u0, v0) || !cameraToPixel(q[0], q[1], q[2], cam, u1, v1)) return;
+  // Keep the part inside the picture (Liang-Barsky), then step along it one pixel at a time.
+  float t0 = 0.0f, t1 = 1.0f;
+  const float du = u1 - u0, dv = v1 - v0;
+  const float edgeP[4] = {-du, du, -dv, dv};
+  const float edgeQ[4] = {u0, cam.width - 1.0f - u0, v0, cam.height - 1.0f - v0};
+  for (int k = 0; k < 4; k++) {
+    if (edgeP[k] == 0.0f) { if (edgeQ[k] < 0.0f) return; continue; }
+    const float t = edgeQ[k] / edgeP[k];
+    if (edgeP[k] < 0.0f) { if (t > t1) return; if (t > t0) t0 = t; }
+    else { if (t < t0) return; if (t < t1) t1 = t; }
+  }
+  const float su = u0 + t0 * du, sv = v0 + t0 * dv, eu = u0 + t1 * du, ev = v0 + t1 * dv;
+  const int steps = (int)fmaxf(fabsf(eu - su), fabsf(ev - sv)) + 1;
+  for (int n = 0; n <= steps; n++) {
+    const int u = (int)(su + (eu - su) * n / steps), v = (int)(sv + (ev - sv) * n / steps);
+    for (int k = 0; k < 4; k++) {
+      const int uu = u + (k & 1), vv = v + (k >> 1);
+      if (uu >= 0 && uu < cam.width && vv >= 0 && vv < cam.height) image[vv * cam.width + uu] = color;
+    }
+  }
+}
+
+// Draws the 12 edges of a box (half sizes in its own frame) over the picture.
+static void drawBox(Color* image, const CameraModel& cam, const Transform& boxToWorld, const float halfSize[3], Color color) {
+  Transform boxToCamera;
+  composeTransforms(boxToWorld, cam.toCamera, boxToCamera);
+  float corner[8][3];
+  for (int c = 0; c < 8; c++)
+    applyTransform((c & 1 ? 1.0f : -1.0f) * halfSize[0], (c & 2 ? 1.0f : -1.0f) * halfSize[1], (c & 4 ? 1.0f : -1.0f) * halfSize[2],
+                   boxToCamera, corner[c][0], corner[c][1], corner[c][2]);
+  for (int c = 0; c < 8; c++)
+    for (int bit = 1; bit <= 4; bit <<= 1)
+      if (!(c & bit)) drawLine(image, cam, corner[c], corner[c | bit], color);
+}
 
 int main(int argc, char** argv) {
   const char* groundPath = nullptr;
@@ -115,7 +169,7 @@ int main(int argc, char** argv) {
             objectDots.size(), lastPathTime);
   }
   const int numObjects = (int)objectSet.tracks.size();   // 0 without objects
-  const std::vector<int> fixed = fixedEntries(objectSet);   // per object: the entry a parked one stays at, or -1
+  std::vector<int> fixed = fixedEntries(objectSet);   // per object: the entry a parked one stays at, or -1
   if (objectsPath) {
     int parked = 0;
     for (int entry : fixed) parked += entry >= 0;
@@ -208,11 +262,28 @@ int main(int argc, char** argv) {
   fflush(stdout);
   fprintf(stderr, "viewer: ready, %d dots\n", N);
 
-  char line[256];
+  char line[4096];
+  bool showBoxes = false;   // the last line asked for the objects' boxes over the picture
+  std::vector<Packed> hostNotes;     // the picture's notes on the CPU, fetched only when boxes are drawn
+  std::vector<int> pixelsOfObject;   // per object: pixels of the picture won by its dots
   while (fgets(line, sizeof(line), stdin)) {
     if (strncmp(line, "quit", 4) == 0) break;
 
-    // For the top-down map, asked for once: the ground's cell colours and every object's path.
+    // New paths for the same objects: all of them or none.
+    if (strncmp(line, "paths ", 6) == 0) {
+      line[strcspn(line, "\r\n")] = '\0';
+      std::vector<std::vector<PathEntry>> entriesOfTrack;
+      const bool ok = objectsPath && readPaths(line + 6, entriesOfTrack) && (int)entriesOfTrack.size() == numObjects;
+      if (ok) {
+        for (int k = 0; k < numObjects; k++) objectSet.tracks[k].entries = entriesOfTrack[k];
+        fixed = fixedEntries(objectSet);
+      }
+      printf("PATHS %d\n", ok ? 1 : 0);
+      fflush(stdout);
+      continue;
+    }
+
+    // For the top-down map: the ground's cell colours and every object's path.
     if (strncmp(line, "map", 3) == 0) {
       const int numPaths = objectsPath ? numObjects : 0;
       printf("MAP %f %f %f %d %d %d\n", grid.x0, grid.z0, grid.cellSize, grid.nx, grid.nz, numPaths);
@@ -239,9 +310,10 @@ int main(int argc, char** argv) {
     } else {
       float forward, right, up, turn, look;
       double newClock;
-      int ride = 0;
-      const int got = sscanf(line, "%f %f %f %f %f %lf %d", &forward, &right, &up, &turn, &look, &newClock, &ride);
-      const bool rideNow = got == 7 && ride == 1 && egoTrack >= 0;
+      int ride = 0, boxes = 0;
+      const int got = sscanf(line, "%f %f %f %f %f %lf %d %d", &forward, &right, &up, &turn, &look, &newClock, &ride, &boxes);
+      showBoxes = got == 8 && boxes == 1;
+      const bool rideNow = got >= 7 && ride == 1 && egoTrack >= 0;
       if (rideNow && !riding) headYaw = headPitch = 0.0f;   // getting in: look straight ahead
       riding = rideNow;
       if (riding && got >= 5) {
@@ -340,6 +412,31 @@ int main(int argc, char** argv) {
         present++;
       }
       printf("BOXES %d%s\n", present, boxesLine.c_str());
+      // The boxes over the picture: map colours, red for touching ones. Only objects the picture shows:
+      // the notes say which object's dot won each pixel.
+      if (showBoxes) {
+        hostNotes.resize((size_t)W * H);
+        CHECK(cudaMemcpy(hostNotes.data(), d_notes, (size_t)W * H * sizeof(Packed), cudaMemcpyDeviceToHost));
+        pixelsOfObject.assign(numObjects, 0);
+        const long long firstObjectDot = (long long)N + numCells;
+        for (const Packed note : hostNotes) {
+          const long long dot = (long long)unpackIndex(note) - firstObjectDot;
+          if (dot >= 0 && dot < numObjectDots) pixelsOfObject[dotObjects[dot]]++;
+        }
+      }
+      for (int k = 0; showBoxes && k < numObjects; k++) {
+        if (shownEntries[k] < 0) continue;
+        const ObjectShape& shape = objectSet.shapes[objectSet.tracks[k].shape];
+        if (shape.type == objectSign || (riding && k == egoTrack)) continue;
+        if (pixelsOfObject[k] < boxMinPixels && shape.type != objectEgo) continue;
+        Color color = {170, 170, 170};
+        if (shape.type == objectVehicle) color = fixed[k] >= 0 ? Color{45, 95, 148} : Color{77, 163, 255};
+        if (shape.type == objectPedestrian) color = {255, 184, 77};
+        if (shape.type == objectCyclist) color = {125, 222, 106};
+        if (shape.type == objectEgo) color = {255, 59, 59};
+        if (isTouching[k]) color = {255, 32, 32};
+        drawBox(image, cam, objectSet.tracks[k].entries[shownEntries[k]].boxToWorld, shape.halfSize, color);
+      }
     }
     fwrite(image, sizeof(Color), W * H, stdout);
     fflush(stdout);

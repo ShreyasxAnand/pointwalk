@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Web server for the viewer: page moves -> one line to build/viewer (replay/viewer.cu) -> JPEG back.
 Usage: python replay/server.py --renderer build/viewer --scene <cloud>.bin [--ground <ground>.bin [--walk]]
-[--objects <objects>.bin] [--sky] --port 8000"""
+[--objects <objects>.bin [--sim build/drive]] [--sky] --port 8000
+--sim: the map page can move paths and run the sim (sim/drive.cu) on them."""
 import argparse
 import io
 import json
@@ -10,6 +11,7 @@ import os
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -87,6 +89,16 @@ class Renderer:
                 paths.append({"type": int(v[0]), "parked": int(v[1]), "xz": [float(a) for a in v[3:]]})
             return grid, rgba, paths
 
+    def paths(self, path):
+        """Replace every object's path with a paths file's. False if the drawing program refused it."""
+        with self.lock:
+            self.proc.stdin.write(("paths " + path + "\n").encode("ascii"))
+            self.proc.stdin.flush()
+            reply = self.proc.stdout.readline().decode("ascii", "replace").split()
+            if len(reply) != 2 or reply[0] != "PATHS":
+                raise RuntimeError(f"unexpected reply to paths: {reply!r}")
+            return reply[1] == "1"
+
     def close(self):
         try:
             self.proc.stdin.close()
@@ -127,7 +139,7 @@ def clamp(text, limit):
 
 
 def make_map(renderer):
-    """(PNG bytes of the ground with the largest z on top, or None; JSON bytes: grid and paths)."""
+    """(PNG bytes of the ground with the largest z on top, or None; the grid; the paths)."""
     grid, rgba, paths = renderer.map()
     png = None
     if grid["nx"] > 0 and grid["nz"] > 0 and Image is not None:
@@ -136,7 +148,75 @@ def make_map(renderer):
         picture.save(out, "PNG")
         png = out.getvalue()
     grid["ground"] = png is not None
-    return png, json.dumps({"grid": grid, "paths": paths}).encode("utf-8")
+    return png, grid, paths
+
+
+class World:
+    """What the map page is told: the ground picture and the paths. With a sim program it also keeps the page's
+    path edits, turns them into paths with that program, and hands those to the drawing program."""
+
+    def __init__(self, renderer, sim=None, objects=None, ground=None):
+        self.renderer = renderer
+        self.sim, self.objects, self.ground = sim, objects, ground
+        self.lock = threading.Lock()
+        self.edits = []          # (track, entry, dx, dz, reach), in the order made
+        self.sim_on = False      # True: the cars are driven and react; False: every object follows its path
+        self.report = ""
+        self.folder = tempfile.mkdtemp(prefix="pointwalk_paths_") if sim else None
+        self.ground_png, grid, paths = make_map(renderer)
+        self.grid = grid
+        self.paths = paths       # as drawn now
+        self.edit_paths = paths  # the recording with the edits and nobody driven: what the handles move
+
+    def _run(self, name, extra):
+        """Run the sim program into a paths file, give it to the drawing program, return (paths, what it printed)."""
+        out = os.path.join(self.folder, name)
+        command = [self.sim, self.objects, "-", "--paths", out] + extra
+        if self.ground:
+            command += ["--ground", self.ground]
+        for edit in self.edits:
+            command += ["--bend"] + [repr(v) for v in edit]
+        done = subprocess.run(command, capture_output=True, text=True)
+        if done.returncode != 0:
+            raise RuntimeError("the sim program failed: " + (done.stderr.strip() or done.stdout.strip())[-300:])
+        if not self.renderer.paths(out):
+            raise RuntimeError("the drawing program refused the new paths")
+        return self.renderer.map()[2], done.stdout
+
+    def apply(self):
+        """Rebuild the paths from the edits, and run the sim on them if it is on."""
+        self.edit_paths, _ = self._run("edited.txt", ["--no-drive"])
+        self.paths, self.report = self.edit_paths, ""
+        if self.sim_on:
+            self.paths, self.report = self._run("driven.txt", ["--drive-ego"])
+
+    def change(self, name, query):
+        """One request from the page: edit, undo, clearedits or sim. Returns the JSON reply."""
+        if not self.sim:
+            raise RuntimeError("this server was started without --sim")
+        with self.lock:
+            before = (list(self.edits), self.sim_on)
+            if name == "edit":
+                self.edits.append((int(query["track"][0]), int(query["entry"][0]), clamp(query["dx"][0], 500.0),
+                                   clamp(query["dz"][0], 500.0), int(query["reach"][0])))
+            elif name == "undo" and self.edits:
+                self.edits.pop()
+            elif name == "clearedits":
+                self.edits = []
+            elif name == "sim":
+                self.sim_on = query.get("on", ["0"])[0] == "1"
+            try:
+                self.apply()
+            except RuntimeError:
+                self.edits, self.sim_on = before
+                self.apply()
+                raise
+            return self.json()
+
+    def json(self):
+        return json.dumps({"grid": self.grid, "paths": self.paths, "editPaths": self.edit_paths,
+                           "editable": self.sim is not None, "edits": len(self.edits), "sim": self.sim_on,
+                           "report": self.report}).encode("utf-8")
 
 
 class Photos:
@@ -200,7 +280,7 @@ def half_fov(ride_camera):
     return math.atan(width / 2 / fx)
 
 
-def make_handler(renderer, quality, ground_png, map_json, photos=None, fov=None):
+def make_handler(renderer, quality, world, photos=None, fov=None):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -229,8 +309,8 @@ def make_handler(renderer, quality, ground_png, map_json, photos=None, fov=None)
                 if name in ("", "index.html"):
                     with open(os.path.join(HERE, "index.html"), "rb") as f:
                         self.send_bytes(200, "text/html; charset=utf-8", f.read())
-                elif name == "map.png" and ground_png is not None:
-                    self.send_bytes(200, "image/png", ground_png)
+                elif name == "map.png" and world.ground_png is not None:
+                    self.send_bytes(200, "image/png", world.ground_png)
                 elif name == "photo" and photos is not None:
                     try:
                         frame = int(query.get("frame", ["-1"])[0])
@@ -245,7 +325,12 @@ def make_handler(renderer, quality, ground_png, map_json, photos=None, fov=None)
                         except (OSError, ValueError) as problem:
                             self.send_bytes(404, "text/plain", str(problem).encode("utf-8"))
                 elif name == "mapinfo":
-                    self.send_bytes(200, "application/json", map_json)
+                    self.send_bytes(200, "application/json", world.json())
+                elif name in ("edit", "undo", "clearedits", "sim"):
+                    try:
+                        self.send_bytes(200, "application/json", world.change(name, query))
+                    except (KeyError, ValueError):
+                        self.send_bytes(400, "text/plain", b"bad edit")
                 elif name == "ping":
                     self.send_bytes(200, "text/plain", b"ok")
                 elif name == "frame":
@@ -259,6 +344,7 @@ def make_handler(renderer, quality, ground_png, map_json, photos=None, fov=None)
                             clock = min(max(clamp(query["c"][0], renderer.duration), 0.0), renderer.duration)
                             command += " %f" % clock
                             command += " %d" % (1 if query.get("ride", ["0"])[0] == "1" else 0)
+                            command += " %d" % (1 if query.get("b", ["0"])[0] == "1" else 0)   # boxes over the picture
                     info, pixels, boxes, clock_frame = renderer.frame(command)
                     body, content_type = encode_picture(pixels, renderer.width, renderer.height, quality)
                     headers = {
@@ -296,12 +382,15 @@ def main():
     parser.add_argument("--sky", action="store_true", help="paint the pixels no dot lands on as sky")
     parser.add_argument("--objects", help="an objects file from split_objects or clean_objects: draw the objects, with a clock")
     parser.add_argument("--ride-camera", help="with --objects: a file from ego_camera: its lens for every picture; riding sits at it")
+    parser.add_argument("--sim", help="with --objects: the sim program (production/build/drive): the map page can move paths and run it")
     parser.add_argument("--photos", help="with --objects: the converted folder whose camera photos the page shows on the clock")
     args = parser.parse_args()
     if args.walk and not args.ground:
         parser.error("--walk needs --ground")
     if args.photos and not args.objects:
         parser.error("--photos needs --objects (the clock picks the photo)")
+    if args.sim and not args.objects:
+        parser.error("--sim needs --objects")
     if args.photos and Image is None:
         parser.error("--photos needs Pillow")
 
@@ -317,9 +406,9 @@ def main():
     if args.ride_camera:
         extra += ["--ride-camera", args.ride_camera]
     renderer = Renderer(args.renderer, args.scene, extra)
-    ground_png, map_json = make_map(renderer)
+    world = World(renderer, args.sim, args.objects, args.ground)
     photos = Photos(args.photos, args.quality) if args.photos else None
-    server = ThreadingHTTPServer((args.host, args.port), make_handler(renderer, args.quality, ground_png, map_json, photos,
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(renderer, args.quality, world, photos,
                                                                      half_fov(args.ride_camera)))
     server.daemon_threads = True
     print(f"viewer server: {renderer.dots} dots, {renderer.width}x{renderer.height}, "

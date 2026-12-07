@@ -10,6 +10,10 @@
   #views { display: flex; gap: 8px; align-items: flex-start; }
   #leftCol { flex: 640 1 0; }
   #stage { position: relative; }
+  #crash { position: absolute; left: 0; right: 0; top: 34%; text-align: center; pointer-events: none;
+           color: #ff2020; font: bold 56px/1.1 ui-sans-serif, system-ui, sans-serif; letter-spacing: 2px;
+           text-shadow: 0 0 6px #000, 0 0 18px #000; }
+  #crash[hidden] { display: none; }
   #photoBox[hidden] { display: none; }
   #photoBox img { display: block; width: 100%; height: auto; background: #000; margin-top: 8px; }
   #photoBar { color: #bbb; padding-top: 4px; }
@@ -19,6 +23,10 @@
   #legend { color: #999; padding-top: 4px; }
   #layers { color: #bbb; padding-top: 4px; display: flex; flex-wrap: wrap; gap: 2px 12px; }
   #layers label { cursor: pointer; white-space: nowrap; }
+  #editBox { color: #bbb; padding-top: 6px; }
+  #editBox label { cursor: pointer; white-space: nowrap; margin-right: 12px; }
+  #editBox button { margin-right: 6px; }
+  #simReport { color: #999; margin: 4px 0 0; white-space: pre-wrap; max-height: 9em; overflow: auto; }
   .sw { display: inline-block; width: 10px; height: 10px; margin: 0 3px 0 8px; vertical-align: -1px; }
   canvas { display: block; width: 100%; height: auto; background: #000; outline: none; }
   #cover { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
@@ -36,6 +44,7 @@
     <div id="leftCol">
       <div id="stage">
         <canvas id="view" width="640" height="480" tabindex="0"></canvas>
+        <div id="crash" hidden>CAR CRASHED</div>
         <div id="cover">Click here, then use the keys</div>
       </div>
       <div id="photoBox" hidden>
@@ -63,6 +72,7 @@
         <span class="sw" style="background:#fff"></span>camera</div>
       <div id="layers">
         <label><input type="checkbox" data-layer="followEgo">map follows the Waymo car</label>
+        <label><input type="checkbox" data-layer="hitboxes">boxes in the 3D view</label>
         <label><input type="checkbox" data-layer="collisions" checked>touching boxes (<b id="touchCount">0</b>, red outline)</label>
         <label><input type="checkbox" data-layer="ground" checked>ground</label>
         <label><input type="checkbox" data-layer="paths" checked>paths</label>
@@ -74,6 +84,14 @@
         <label><input type="checkbox" data-layer="pedestrian" checked>pedestrians</label>
         <label><input type="checkbox" data-layer="cyclist" checked>cyclists</label>
         <label><input type="checkbox" data-layer="sign" checked>signs</label>
+      </div>
+      <div id="editBox" hidden>
+        <label><input type="checkbox" id="editOn">edit paths</label>
+        <label><input type="checkbox" id="simOn">run sim (cars react)</label>
+        <button id="undoEdit">undo</button><button id="clearEdits">clear edits</button>
+        <span><b id="editCount">0</b> edits</span>
+        <div>edit paths on: click a path or a box to pick it, drag a handle to bend its path, Shift + drag (or a parked object) moves the whole path</div>
+        <pre id="simReport"></pre>
       </div>
     </div>
   </div>
@@ -186,6 +204,8 @@ for (const box of document.querySelectorAll('#layers input')) {
     show[key] = box.checked;
     localStorage.setItem('pointwalk.layer.' + key, box.checked ? '1' : '0');
     drawMap(lastBoxes, lastPose);
+    clockMoved = true;                   // one more picture: a layer may change the 3D view too
+    nudge();
     canvas.focus();                      // keys go back to the 3D view (Space must not toggle the box)
   });
 }
@@ -194,10 +214,22 @@ function layerOf(type, parked) {
   if (type === 1) return parked ? 'parked' : 'vehicle';
   return { 2: 'pedestrian', 3: 'sign', 4: 'cyclist', 5: 'ego' }[type] || 'vehicle';
 }
-let mapInfo = null;                      // {grid, paths} from the server, once
+let mapInfo = null;                      // {grid, paths, editPaths, editable, edits, sim, report} from the server
+let mapMid = [0, 0];                     // the map's centre at the last drawing, world x-z
+// Editing (server --sim): the picked track, and the handle being dragged {entry, x, z (now), whole}.
+const HANDLE_EVERY = 10;                 // entries between two handles
+const BEND_REACH = 15;                   // entries either side of a handle that bend with it
+let picked = -1, drag = null;
+function showEditState() {
+  el('editBox').hidden = !mapInfo.editable;
+  el('simOn').checked = !!mapInfo.sim;
+  el('editCount').textContent = mapInfo.edits || 0;
+  el('simReport').textContent = mapInfo.report || '';
+}
 let groundImage = null;                  // the ground's cell colours, largest z on top
 fetch('mapinfo').then(r => r.json()).then(info => {
   mapInfo = info;
+  showEditState();
   if (info.grid.ground) {
     const img = new Image();
     img.onload = () => { groundImage = img; drawMap(lastBoxes, lastPose); };
@@ -231,6 +263,7 @@ function drawMap(boxesText, pose) {
   let midX = camX, midZ = camZ;           // the map's centre, world x-z
   if (show.followEgo)
     for (let i = 0; i < n; i++) if (v[1 + BOX * i] === 5) { midX = v[3 + BOX * i]; midZ = v[4 + BOX * i]; }
+  mapMid = [midX, midZ];
   const sx = x => w / 2 + (x - midX) * s;
   const sy = z => h / 2 - (z - midZ) * s;
   // The ground, one image pixel per cell.
@@ -259,6 +292,32 @@ function drawMap(boxesText, pose) {
       for (let i = 0; i < path.xz.length; i += 2) mapCtx.lineTo(sx(path.xz[i]), sy(path.xz[i + 1]));
       mapCtx.stroke();
     }
+  }
+  // Editing: the picked path as it is without the sim, its handles, and the drag in progress.
+  if (el('editOn').checked && mapInfo && mapInfo.editPaths && mapInfo.editPaths[picked]) {
+    const xz = mapInfo.editPaths[picked].xz;
+    mapCtx.strokeStyle = '#ffe14d';
+    mapCtx.lineWidth = 2;
+    mapCtx.beginPath();
+    for (let i = 0; i < xz.length; i += 2) mapCtx.lineTo(sx(xz[i]), sy(xz[i + 1]));
+    mapCtx.stroke();
+    mapCtx.fillStyle = '#ffe14d';
+    for (const entry of handlesOf(picked)) {
+      mapCtx.beginPath();
+      mapCtx.arc(sx(xz[2 * entry]), sy(xz[2 * entry + 1]), 4, 0, 2 * Math.PI);
+      mapCtx.fill();
+    }
+    if (drag) {
+      mapCtx.strokeStyle = '#fff';
+      mapCtx.beginPath();
+      mapCtx.moveTo(sx(xz[2 * drag.entry]), sy(xz[2 * drag.entry + 1]));
+      mapCtx.lineTo(sx(drag.x), sy(drag.z));
+      mapCtx.stroke();
+      mapCtx.beginPath();
+      mapCtx.arc(sx(drag.x), sy(drag.z), 5, 0, 2 * Math.PI);
+      mapCtx.stroke();
+    }
+    mapCtx.lineWidth = 1;
   }
   // The boxes: BOX numbers each; touching ones get a red outline on top, drawn last.
   const outlines = [];
@@ -311,6 +370,98 @@ function drawMap(boxesText, pose) {
   mapCtx.fill();
 }
 
+// ---- "CAR CRASHED" over the 3D view while the Waymo car's box touches another, and 1.5 s after ----
+let crashTimer = null;
+function showCrash(boxesText) {
+  const v = boxesText.trim().split(/\s+/).map(Number);
+  let crashed = false;
+  for (let i = 0; i < (v[0] || 0); i++) if (v[1 + BOX * i] === 5 && v[9 + BOX * i] === 1) crashed = true;
+  if (crashed) {
+    clearTimeout(crashTimer);
+    crashTimer = null;
+    el('crash').hidden = false;
+  } else if (!el('crash').hidden && crashTimer === null) {
+    crashTimer = setTimeout(() => { el('crash').hidden = true; crashTimer = null; }, 1500);
+  }
+}
+
+// ---- Editing paths on the map (server --sim) ----
+// The entries of a track's path that get a handle: every HANDLE_EVERY-th and the last; a parked path has one.
+function handlesOf(track) {
+  const path = mapInfo.editPaths[track], count = path.xz.length / 2;
+  if (path.parked || count < 2) return count ? [0] : [];
+  const entries = [];
+  for (let i = 0; i < count; i += HANDLE_EVERY) entries.push(i);
+  if (entries[entries.length - 1] !== count - 1) entries.push(count - 1);
+  return entries;
+}
+// The mouse on the map: canvas pixels and world x-z.
+function mapPoint(e) {
+  const r = mapCanvas.getBoundingClientRect();
+  const px = (e.clientX - r.left) * mapCanvas.width / r.width, py = (e.clientY - r.top) * mapCanvas.height / r.height;
+  return { px, py, x: mapMid[0] + (px - mapCanvas.width / 2) / mapScale, z: mapMid[1] - (py - mapCanvas.height / 2) / mapScale };
+}
+// Send one change (edit, undo, clearedits, sim) and take the server's new paths.
+async function changeWorld(url) {
+  statusLine.textContent = 'working...';
+  try {
+    const res = await fetch(url, { cache: 'no-store' });
+    if (!res.ok) throw new Error(await res.text() || ('HTTP ' + res.status));
+    mapInfo = await res.json();
+    statusLine.textContent = '';
+  } catch (problem) {
+    statusLine.textContent = 'Not changed: ' + problem.message;
+  }
+  showEditState();
+  clockMoved = true;                     // one more picture: the objects have moved
+  nudge();
+  drawMap(lastBoxes, lastPose);
+  canvas.focus();
+}
+mapCanvas.addEventListener('mousedown', e => {
+  if (!el('editOn').checked || !mapInfo || !mapInfo.editPaths) return;
+  const m = mapPoint(e);
+  const pixelsTo = (x, z) => Math.hypot((x - m.x) * mapScale, (z - m.z) * mapScale);
+  if (mapInfo.editPaths[picked]) {       // a handle of the picked path?
+    const xz = mapInfo.editPaths[picked].xz;
+    for (const entry of handlesOf(picked))
+      if (pixelsTo(xz[2 * entry], xz[2 * entry + 1]) < 9) {
+        drag = { entry, x: m.x, z: m.z, whole: e.shiftKey || !!mapInfo.editPaths[picked].parked };
+        e.preventDefault();
+        return;
+      }
+  }
+  let best = -1, bestPixels = 10;        // else pick the track with the nearest path point
+  mapInfo.editPaths.forEach((path, track) => {
+    for (let i = 0; i < path.xz.length; i += 2) {
+      const d = pixelsTo(path.xz[i], path.xz[i + 1]);
+      if (d < bestPixels) { bestPixels = d; best = track; }
+    }
+  });
+  picked = best;
+  drawMap(lastBoxes, lastPose);
+});
+window.addEventListener('mousemove', e => {
+  if (!drag) return;
+  const m = mapPoint(e);
+  drag.x = m.x;
+  drag.z = m.z;
+  drawMap(lastBoxes, lastPose);
+});
+window.addEventListener('mouseup', () => {
+  if (!drag) return;
+  const xz = mapInfo.editPaths[picked].xz, d = drag;
+  drag = null;
+  const dx = d.x - xz[2 * d.entry], dz = d.z - xz[2 * d.entry + 1];
+  if (Math.hypot(dx, dz) < 0.05) { drawMap(lastBoxes, lastPose); return; }
+  changeWorld('edit?track=' + picked + '&entry=' + d.entry + '&dx=' + dx.toFixed(3) + '&dz=' + dz.toFixed(3) +
+              '&reach=' + (d.whole ? 0 : BEND_REACH));
+});
+el('undoEdit').addEventListener('click', () => changeWorld('undo'));
+el('clearEdits').addEventListener('click', () => changeWorld('clearedits'));
+el('simOn').addEventListener('change', () => changeWorld('sim?on=' + (el('simOn').checked ? 1 : 0)));
+el('editOn').addEventListener('change', () => { drag = null; drawMap(lastBoxes, lastPose); canvas.focus(); });
+
 // ---- The real camera photo of the recording frame nearest the clock (server --photos) ----
 const photoImg = document.getElementById('photo');
 const photoCam = document.getElementById('photoCam');
@@ -361,6 +512,7 @@ function showInfo(res) {
   if (boxes !== null && pose.length === 5 && pose.every(Number.isFinite)) {
     el('mapBox').hidden = false;
     lastBoxes = boxes;
+    showCrash(boxes);
     lastPose = pose;
     drawMap(boxes, pose);
   }
@@ -410,7 +562,7 @@ async function run() {
 
     try {
       const started = performance.now();
-      const res = await fetch('frame?' + query + '&c=' + clock.toFixed(3) + (riding ? '&ride=1' : '') + '&n=' + (count++), { cache: 'no-store' });
+      const res = await fetch('frame?' + query + '&c=' + clock.toFixed(3) + (riding ? '&ride=1' : '') + (show.hitboxes ? '&b=1' : '') + '&n=' + (count++), { cache: 'no-store' });
       if (!res.ok) throw new Error(await res.text() || ('HTTP ' + res.status));
       const picture = await createImageBitmap(await res.blob());
       if (canvas.width !== picture.width || canvas.height !== picture.height) {   // the lens decides the size
